@@ -64,3 +64,106 @@ pub const BOOST_AMOUNT_SMALL: f32 = 12.0;
 /// Default simulation tick rate, Hz. Rocket League and RocketSim run at 120 Hz.
 /// Source: `RocketSim/src/Sim/Arena/Arena.h:111` (`tickRate = 120`), `Arena.cpp:424` (`tickTime = 1 / tickRate`).
 pub const DEFAULT_TICK_RATE: f32 = 120.0;
+
+// =====================================================================================================================
+// Task 2 — ground driving (RocketSim v2.2.1, `src/` tree of ZealanL/RocketSim)
+// =====================================================================================================================
+
+/// Car rigid-body mass in Bullet units.
+/// Source: `RocketSim/src/RLConst.h:28` (`CAR_MASS_BT = 180.f`).
+pub const CAR_MASS_BT: f32 = 180.0;
+
+/// Unreal units -> Bullet units (1 BT = 50 uu).
+/// Source: `RocketSim/src/BulletLink.h:15` (`#define UU_TO_BT (1.f/50.f)`), `:12` (`BT_TO_UU = 50.f`).
+pub const UU_TO_BT: f32 = 1.0 / 50.0;
+/// Bullet units -> unreal units.
+/// Source: `RocketSim/src/BulletLink.h:12` (`#define BT_TO_UU (50.f)`).
+pub const BT_TO_UU: f32 = 50.0;
+
+/// Maximum car angular speed, rad/s.
+/// Source: `RocketSim/src/RLConst.h:66` (`CAR_MAX_ANG_SPEED = 5.5f`).
+pub const CAR_MAX_ANG_SPEED: f32 = 5.5;
+
+/// Speed below which the car is still counted as supersonic after being supersonic, uu/s.
+/// Source: `RocketSim/src/RLConst.h:73` (`SUPERSONIC_MAINTAIN_MIN_SPEED = SUPERSONIC_START_SPEED - 100.f`).
+pub const SUPERSONIC_MAINTAIN_MIN_SPEED: f32 = SUPERSONIC_START_SPEED - 100.0;
+
+/// How long (s) supersonic can be maintained at `SUPERSONIC_MAINTAIN_MIN_SPEED..SUPERSONIC_START_SPEED`.
+/// Source: `RocketSim/src/RLConst.h:76` (`SUPERSONIC_MAINTAIN_MAX_TIME = 1.f`).
+pub const SUPERSONIC_MAINTAIN_MAX_TIME: f32 = 1.0;
+
+/// Powerslide (handbrake) value rise per second while held.
+/// Source: `RocketSim/src/RLConst.h:81` (`POWERSLIDE_RISE_RATE = 5`), used in `Sim/Car/Car.cpp:362-363`.
+pub const POWERSLIDE_RISE_RATE: f32 = 5.0;
+
+/// Powerslide (handbrake) value fall per second while released.
+/// Source: `RocketSim/src/RLConst.h:82` (`POWERSLIDE_FALL_RATE = 2`), used in `Sim/Car/Car.cpp:364-365`.
+pub const POWERSLIDE_FALL_RATE: f32 = 2.0;
+
+/// Per-wheel drive torque (Bullet force units); `Car.cpp:404` applies it to every wheel.
+/// Source: `RocketSim/src/RLConst.h:84` (`THROTTLE_TORQUE_AMOUNT = CAR_MASS_BT * 400.f`).
+pub const THROTTLE_TORQUE_AMOUNT: f32 = CAR_MASS_BT * 400.0;
+
+/// Per-wheel brake torque (Bullet force units); `Car.cpp:405` applies it to every wheel.
+/// Source: `RocketSim/src/RLConst.h:85` (`BRAKE_TORQUE_AMOUNT = CAR_MASS_BT * (14.25f + (1.f / 3.f))`).
+pub const BRAKE_TORQUE_AMOUNT: f32 = CAR_MASS_BT * (14.25 + 1.0 / 3.0);
+
+/// Below this |forward speed| (uu/s) the car stops / coasts with full brake.
+/// Source: `RocketSim/src/RLConst.h:87` (`STOPPING_FORWARD_VEL = 25.f`).
+pub const STOPPING_FORWARD_VEL: f32 = 25.0;
+
+/// Brake fraction applied while coasting (no throttle, above `STOPPING_FORWARD_VEL`).
+/// Source: `RocketSim/src/RLConst.h:88` (`COASTING_BRAKE_FACTOR = 0.15f`).
+pub const COASTING_BRAKE_FACTOR: f32 = 0.15;
+
+/// Above this |forward speed| (uu/s) counter-throttle is a brake and engine throttle is cut.
+/// Source: `RocketSim/src/RLConst.h:89` (`BRAKING_NO_THROTTLE_SPEED_THRESH = 0.01f`).
+pub const BRAKING_NO_THROTTLE_SPEED_THRESH: f32 = 0.01;
+
+/// Throttle inputs below this are treated as coasting (zero throttle).
+/// Source: `RocketSim/src/RLConst.h:90` (`THROTTLE_DEADZONE = 0.001f`).
+pub const THROTTLE_DEADZONE: f32 = 0.001;
+
+/// Effective full-throttle acceleration on flat ground, uu/s², derived from the RocketSim vehicle
+/// impulse math: 4 wheels × `THROTTLE_TORQUE_AMOUNT` × `UU_TO_BT` × `BT_TO_UU` / `CAR_MASS_BT`
+/// (`Sim/btVehicleRL/btVehicleRL.cpp:306-380` rolling friction = engine force per wheel, `Car.cpp:404`).
+/// Equals 4 × 400 = 1600 uu/s², which is the well-known Rocket League throttle acceleration.
+pub const THROTTLE_ACCEL: f32 = 4.0 * THROTTLE_TORQUE_AMOUNT * UU_TO_BT * BT_TO_UU / CAR_MASS_BT;
+
+/// Full-brake deceleration on flat ground, uu/s², derived from the same wheel impulse math
+/// (`btVehicleRL.cpp:362-375`, `Car.cpp:405`): `rollingFriction = -BRAKE_TORQUE_AMOUNT * UU_TO_BT` per
+/// wheel, total `Δv = 4 wheels × (1/3) × rollingFriction × BT_TO_UU` = 3500 uu/s².
+pub const BRAKE_ACCEL: f32 = 4.0 / 3.0 * (BRAKE_TORQUE_AMOUNT * UU_TO_BT) * BT_TO_UU;
+
+/// Max steering angle (rad) as a function of forward speed (uu/s). Input = |forward speed|, output = radians.
+/// Source: `RocketSim/src/RLConst.h:418-427` (`STEER_ANGLE_FROM_SPEED_CURVE`).
+pub const STEER_ANGLE_FROM_SPEED_CURVE: &[(f32, f32)] = &[
+    (0.0, 0.53356),
+    (500.0, 0.31930),
+    (1000.0, 0.18203),
+    (1500.0, 0.10570),
+    (1750.0, 0.08507),
+    (3000.0, 0.03454),
+];
+
+/// Extended steering angle (rad) while powersliding, as a function of forward speed (uu/s).
+/// Source: `RocketSim/src/RLConst.h:438-443` (`POWERSLIDE_STEER_ANGLE_FROM_SPEED_CURVE`).
+pub const POWERSLIDE_STEER_ANGLE_FROM_SPEED_CURVE: &[(f32, f32)] = &[(0.0, 0.39235), (2500.0, 0.12610)];
+
+/// Throttle torque factor as a function of forward speed (uu/s): 1.0 at 0 → 0.1 at 1400 → 0 at 1410.
+/// Source: `RocketSim/src/RLConst.h:447-453` (`DRIVE_SPEED_TORQUE_FACTOR_CURVE`).
+pub const DRIVE_SPEED_TORQUE_FACTOR_CURVE: &[(f32, f32)] = &[(0.0, 1.0), (1400.0, 0.1), (1410.0, 0.0)];
+
+/// Lateral friction multiplier while powersliding (handbrake). Value of
+/// `HANDBRAKE_LAT_FRICTION_FACTOR_CURVE` at any friction input.
+/// Source: `RocketSim/src/RLConst.h:483-487` (`HANDBRAKE_LAT_FRICTION_FACTOR_CURVE = {{0, 0.1f}}`),
+/// used at `Sim/Car/Car.cpp:462`.
+pub const HANDBRAKE_LAT_FRICTION_FACTOR: f32 = 0.1;
+
+/// Octane wheel layout used by the fixtures (`CarConfig.cpp:20-29, 42-82, 94`):
+/// front axle x = +51.25, back axle x = -33.75 → wheelbase 85 uu. `Sim/Car/CarConfig/CarConfig.cpp:63, 74`.
+pub const OCTANE_WHEELBASE: f32 = 51.25 - (-33.75);
+/// Octane front wheel radius. Source: `CarConfig.cpp:43` (`FRONT_WHEEL_RADS[0] = 12.50f`).
+pub const OCTANE_FRONT_WHEEL_RADIUS: f32 = 12.5;
+/// Octane back wheel radius. Source: `CarConfig.cpp:48` (`BACK_WHEEL_RADS[0] = 15.00f`).
+pub const OCTANE_BACK_WHEEL_RADIUS: f32 = 15.0;

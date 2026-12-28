@@ -102,6 +102,10 @@ pub struct CarState {
     pub is_flipping: bool,
     /// Time since the current dodge started (s).
     pub flip_time: f32,
+    /// Powerslide / handbrake value, 0..=1 (`Car.cpp:361-367`).
+    pub handbrake_val: f32,
+    /// How long the car has been supersonic (s), for the supersonic maintain window (`Car.cpp:158-172`).
+    pub supersonic_time: f32,
 }
 
 impl Default for CarState {
@@ -119,6 +123,8 @@ impl Default for CarState {
             jump_time: 0.0,
             is_flipping: false,
             flip_time: 0.0,
+            handbrake_val: 0.0,
+            supersonic_time: 0.0,
         }
     }
 }

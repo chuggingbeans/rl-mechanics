@@ -44,6 +44,48 @@ impl Default for BoostConfig {
     }
 }
 
+/// Ground driving / steering knobs (Task 2).
+///
+/// The RocketSim original runs a Bullet raycast vehicle (`btVehicleRL`) with 4 wheel contact
+/// patches; this engine-agnostic core uses a single-track (bicycle) model with the same Rocket
+/// League curves and the effective accelerations derived from RocketSim's wheel impulse code.
+/// Values marked *calibrated* are not upstream RL constants — they were fitted to the RocketSim
+/// reference fixture in `tests/fixtures/task2_octane.csv`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HandlingConfig {
+    /// Full-throttle acceleration, uu/s² (`THROTTLE_ACCEL` = 1600, derived from `RLConst.h:84`).
+    pub throttle_accel: f32,
+    /// Full-brake deceleration, uu/s² (`BRAKE_ACCEL` = 3500, derived from `RLConst.h:85`).
+    pub brake_accel: f32,
+    /// Wheelbase, uu (Octane: 85, `CarConfig.cpp:63,74`).
+    pub wheelbase: f32,
+    /// Yaw-rate gain at standstill (calibrated: 1.30).
+    pub steer_gain_low_speed: f32,
+    /// Speed (uu/s) at which the low-speed steer gain fades to 1.0 (calibrated: 1000).
+    pub steer_gain_full_speed: f32,
+    /// Lateral velocity damping rate on full grip, 1/s (calibrated: 25).
+    pub grip_rate: f32,
+    /// Lateral grip multiplier while powersliding (`HANDBRAKE_LAT_FRICTION_FACTOR` = 0.1, `RLConst.h:483-487`).
+    pub handbrake_grip_factor: f32,
+    /// Scrubbing deceleration coefficient while turning (calibrated: 0.05; decel = k·|v|·|ω|).
+    pub turn_scrub: f32,
+}
+
+impl Default for HandlingConfig {
+    fn default() -> Self {
+        Self {
+            throttle_accel: THROTTLE_ACCEL,
+            brake_accel: BRAKE_ACCEL,
+            wheelbase: OCTANE_WHEELBASE,
+            steer_gain_low_speed: 1.30,
+            steer_gain_full_speed: 1000.0,
+            grip_rate: 25.0,
+            handbrake_grip_factor: HANDBRAKE_LAT_FRICTION_FACTOR,
+            turn_scrub: 0.05,
+        }
+    }
+}
+
 /// All mechanics knobs in one place. Start from `MechanicsConfig::default()` (stock Rocket League
 /// values) and override what you need; no code changes are required to retune the feel.
 #[derive(Debug, Clone, PartialEq)]
@@ -60,6 +102,8 @@ pub struct MechanicsConfig {
     pub supersonic_start_speed: f32,
     /// Boost knobs.
     pub boost: BoostConfig,
+    /// Ground driving / steering knobs.
+    pub handling: HandlingConfig,
 }
 
 impl Default for MechanicsConfig {
@@ -71,6 +115,7 @@ impl Default for MechanicsConfig {
             ball_max_speed: BALL_MAX_SPEED,
             supersonic_start_speed: SUPERSONIC_START_SPEED,
             boost: BoostConfig::default(),
+            handling: HandlingConfig::default(),
         }
     }
 }

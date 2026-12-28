@@ -1,14 +1,17 @@
-//! Task 1 example: a car holds boost on the ground for 2.0 seconds and prints its state.
+//! Example: a car holds boost on the ground for 2.0 seconds and prints its state every 0.25 s.
 //!
 //! Run with: `cargo run --example boost_2s -p rl_mechanics`
 //!
-//! Reference values (stock Rocket League constants, cited in `src/consts.rs`):
-//! * boost drain: `BOOST_USED_PER_SECOND = 100/3` (`RLConst.h:57`) → after 2 s: 100 - 66.667 = 33.333
-//! * ground boost accel: `BOOST_ACCEL_GROUND = 2975/3` (`RLConst.h:59`) → after 2 s: 1983.333 uu/s
-//! * still below `SUPERSONIC_START_SPEED` (2200, `RLConst.h:69`) after 2 s.
+//! Since Task 2 (ground movement) the boost also counts as full throttle, like RocketSim's
+//! `Car.cpp:373-375` (`if (controls.boost && boost > 0) realThrottle = 1`). Reference values from
+//! the RocketSim fixture `tests/fixtures/task2_octane.csv` (scenario `throttle_boost`, Octane,
+//! flat floor, 120 Hz):
+//! * boost after 2.0 s: `100 - (100/3) * 2 = 33.333` (`RLConst.h:56-57`)
+//! * forward speed after 2.0 s: `2300.0 uu/s` — the `CAR_MAX_SPEED` cap (`RLConst.h:53`)
+//! * supersonic from ~1.6 s on (`SUPERSONIC_START_SPEED = 2200`, `RLConst.h:69`)
 
 use glam::Vec3;
-use rl_mechanics::{consts, step_car, CarControls, CarState, MechanicsConfig};
+use rl_mechanics::{step_car, CarControls, CarState, MechanicsConfig};
 
 fn main() {
     let cfg = MechanicsConfig::default();
@@ -26,7 +29,7 @@ fn main() {
     let controls = CarControls::boost_only();
 
     println!(
-        "rl_mechanics — Task 1 example: ground boost for 2.0 s @ {:.0} Hz (dt = {:.6} s, {} ticks)",
+        "rl_mechanics — ground boost for 2.0 s @ {:.0} Hz (dt = {:.6} s, {} ticks)",
         cfg.tick_rate, dt, total_ticks
     );
     println!(
@@ -51,20 +54,17 @@ fn main() {
     }
 
     let expected_boost = cfg.boost.max - cfg.boost.used_per_second * 2.0;
-    let expected_speed = cfg.boost.accel_ground * 2.0;
     println!();
     println!(
-        "final @ t = 2.000 s: boost = {:.4} (reference {:.4}), forward speed = {:.4} uu/s (reference {:.4} uu/s), \
+        "final @ t = 2.000 s: boost = {:.4} (reference {:.4}), forward speed = {:.3} uu/s (reference 2300.000 uu/s), \
          supersonic = {}",
         car.boost.amount,
         expected_boost,
         car.forward_speed(),
-        expected_speed,
         car.is_supersonic
     );
     println!(
         "with stock 1 uu = 1 cm that is {:.2} m/s; the unit-conversion layer lands in Task 5",
         car.forward_speed() * 0.01
     );
-    let _ = consts::BOOST_MAX; // constants are re-exported for downstream crates
 }

@@ -13,7 +13,7 @@
 //! | Task | Scope | State |
 //! |------|-------|-------|
 //! | 1 | Workspace scaffold, state/config/consts, boost example | ✅ done |
-//! | 2 | Car movement (throttle / steer / ground) + reference tests | ⏳ |
+//! | 2 | Car movement (throttle / steer / ground) + RocketSim reference fixture | ✅ done |
 //! | 3 | Boost, jump / double-jump / dodge, aerial control | ⏳ |
 //! | 4 | Ball physics + bounces | ⏳ |
 //! | 5 | Unit-conversion layer, config knobs, `CollisionWorld` trait | ⏳ |
@@ -40,6 +40,6 @@ pub mod consts;
 pub mod sim;
 pub mod state;
 
-pub use config::{BoostConfig, MechanicsConfig};
-pub use sim::{step_ball, step_boost, step_car};
+pub use config::{BoostConfig, HandlingConfig, MechanicsConfig};
+pub use sim::{curve, step_ball, step_boost, step_car};
 pub use state::{ArenaState, BallState, BoostPad, BoostPadKind, BoostState, CarControls, CarState};

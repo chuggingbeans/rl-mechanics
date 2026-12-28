@@ -5,37 +5,41 @@ boost, jump / double-jump / dodge, aerial control and ball physics — so it can
 engine (Unity, Unreal, Godot, custom) as a gameplay layer. Pure Rust core, **no engine dependencies,
 no Rocket League assets, no RNG, deterministic fixed timestep**.
 
-> **Status: Task 1 of 7 (scaffold).** The workspace, state/config/constants, boost accounting and
-> the boosting example are in place. Car movement, jumps/dodges, aerial control and the full ball
-> physics are ported in Tasks 2–4 (see the roadmap below).
+> **Status: Task 2 of 7 done.** Workspace, state/config/constants, boost and **ground car movement
+> (throttle / brake / coast / steering / handbrake)** are in place and validated against RocketSim
+> reference trajectories. Jump/dodge/aerial (Task 3), real ball physics (Task 4) and the Skate 3 CE
+> plugin adapter (Task 6, see [`docs/SKATE3_PLUGIN.md`](docs/SKATE3_PLUGIN.md)) come next.
 
 ## Quick start
 
 ```bash
-cargo test -p rl_mechanics                      # unit + reference tests
+cargo test -p rl_mechanics                      # 18 tests: boost + ground movement vs RocketSim
 cargo run --example boost_2s -p rl_mechanics    # car holds boost on the ground for 2 s
 ```
 
-`boost_2s` output (stock values, 120 Hz):
+`boost_2s` final line (stock values, 120 Hz):
 
 ```
-final @ t = 2.000 s: boost = 33.3331 (reference 33.3333), forward speed = 1983.3380 uu/s (reference 1983.3334 uu/s), supersonic = false
+final @ t = 2.000 s: boost = 33.3331 (reference 33.3333), forward speed = 2300.000 uu/s (reference 2300.000 uu/s), supersonic = true
 ```
 
 ## Layout
 
 ```
-crates/rl_mechanics/          pure Rust core (only dependency: glam math)
-  src/consts.rs               every ported constant, each citing RocketSim file:line
-  src/config.rs               MechanicsConfig / BoostConfig (stock defaults, fully overridable)
-  src/state.rs                CarState, BallState, BoostState, ArenaState, CarControls, BoostPad
-  src/sim.rs                  step_car, step_ball, step_boost
-  examples/boost_2s.rs        Task 1 example binary
-  tests/boost_reference.rs    reference tests for boost accounting + thrust
-docs/CITATIONS.md             constant -> upstream file:line table
+crates/rl_mechanics/                 pure Rust core (only dependency: glam math)
+  src/consts.rs                      every ported constant + curve, each citing RocketSim file:line
+  src/config.rs                      MechanicsConfig / BoostConfig / HandlingConfig (overridable)
+  src/state.rs                       CarState, BallState, BoostState, ArenaState, CarControls, BoostPad
+  src/sim.rs                         step_car, step_ball, step_boost
+  examples/boost_2s.rs               example binary
+  tests/boost_reference.rs           boost accounting / thrust / latch / recharge tests
+  tests/car_ground_reference.rs      throttle, boost, coast, brake, reverse, steering, handbrake vs RocketSim
+  tests/fixtures/task2_octane.csv    RocketSim v2.2.1 reference trajectories (Octane, flat floor, 120 Hz)
+docs/CITATIONS.md                    constant -> upstream file:line table (+ fitted constants)
+docs/SKATE3_PLUGIN.md                Skate 3 CE plugin adapter design (Task 6 target)
 ```
 
-Later tasks add `rl_mechanics_unity` / `_unreal` / `_godot` as **separate adapter crates** (Task 6);
+Later tasks add `rl_mechanics_unity` / `_unreal` / `_godot` or `_skate3` as **separate adapter crates**;
 the core never knows about them.
 
 ## Conventions
@@ -43,26 +47,55 @@ the core never knows about them.
 * **Units:** Rocket League unreal units (`uu`), 1 uu = 1 cm in the stock game; seconds for time.
   The unit-conversion layer (`Units` trait / configurable metres-per-uu and tick rate) is Task 5.
 * **Axes:** world Z up; body frame **+X forward, +Y left, +Z up** (right-handed). Identity rotation =
-  upright facing world +X.
+  upright facing world +X. `+steer` turns left (yaw increases, toward +Y) — same sense as RocketSim.
 * **Timestep:** fixed `dt = 1 / tick_rate`, default 120 Hz.
 * **Step signatures:**
   `step_car(&mut CarState, &CarControls, &MechanicsConfig, dt)`,
   `step_ball(&mut BallState, &MechanicsConfig, dt)`,
   `step_boost(&mut BoostState, bool /*requested*/, &BoostConfig, dt) -> bool`.
 
-## What Task 1 ports (and what it does not)
+## What is ported
 
-Ported from RocketSim `Car::_UpdateBoost` (`RocketSim/src/Sim/Car/Car.cpp:500-547`):
+**Task 1 — boost accounting + thrust** (`Car::_UpdateBoost`, `RocketSim/src/Sim/Car/Car.cpp:499-547`):
+boost start/continue logic, `BOOST_MIN_TIME` latch, `boosting_time`, drain (`BOOST_USED_PER_SECOND`),
+recharge delay/rate (mutator, off by default), clamp to `BOOST_MAX`; thrust along forward
+(`BOOST_ACCEL_GROUND`/`BOOST_ACCEL_AIR`); boost counts as full throttle (`Car.cpp:374-375`).
 
-* boost start/continue logic, `BOOST_MIN_TIME` latch, `boosting_time`, drain (`BOOST_USED_PER_SECOND`),
-  recharge delay/rate (mutator, off by default), clamp to `BOOST_MAX`;
-* boost thrust along the car's forward axis (`BOOST_ACCEL_GROUND` on the ground, `BOOST_ACCEL_AIR`
-  airborne) and the supersonic flag (`SUPERSONIC_START_SPEED`);
-* placeholder position integration and a placeholder `step_ball` (gravity + Euler only).
+**Task 2 — ground car movement** (`Car::_UpdateWheels`, `Car.cpp:352-498`):
+* throttle / brake / coast rules (`Car.cpp:371-411`): deadzone, counter-throttle = full brake,
+  coasting brake 0.15 × brake with hard stop below 25 uu/s;
+* `DRIVE_SPEED_TORQUE_FACTOR_CURVE` (1.0 → 0.1 @1400 → 0 @1410) → 1410 uu/s terminal throttle speed;
+* steering angle curve + powerslide blend by `handbrake_val` (rise 5/s, fall 2/s);
+* handbrake cuts lateral grip to 0.1× → the car slides and spins;
+* effective ground accelerations derived from RocketSim's wheel-impulse math:
+  throttle **1600 uu/s²**, brake **3500 uu/s²** (coast 525 uu/s²);
+* `CAR_MAX_SPEED` 2300 cap, `CAR_MAX_ANG_SPEED` 5.5 rad/s, supersonic flag with maintain window.
 
-Not yet ported (later tasks): throttle/steer/ground grip and drag (Task 2), jump / double-jump /
-dodge / aerial control (Task 3), real ball physics — drag, bounce, restitution, spin (Task 4),
-unit layer + `CollisionWorld` trait (Task 5).
+**Still placeholders / later tasks:** airborne path (gravity + boost thrust only — Task 3 adds jump,
+double jump, dodge, air control), `step_ball` (gravity + Euler — Task 4), flat-floor ground contact
+(no world colliders until Task 5's `CollisionWorld`).
+
+### Fidelity vs RocketSim (`tests/fixtures/task2_octane.csv`, Octane, 120 Hz, flat floor)
+
+| Scenario | Max position error (test limit) | Max forward-speed error (limit) | Max yaw error (limit) |
+|---|---|---|---|
+| full throttle 3 s | 4 uu (20) | 12 uu/s (20) | 0° (0.01°) |
+| throttle + boost 3 s | 18 uu (25) | 12 uu/s (25) | 0° (0.01°) |
+| coast after 1.5 s | 10 uu (20) | 12 uu/s (20) | 0° (0.01°) |
+| brake → reverse | ≤ 25 uu (25) | ≤ 45 uu/s (45) | 0° (0.01°) |
+| reverse from rest | 6 uu (20) | 14 uu/s (20) | 0° (0.01°) |
+| steer from rest 2.5 s | 144 uu (170) | ≤ 45 uu/s (45) | ≤ 18° (18°) |
+| steer at speed 2.75 s | 56 uu (120) | ≤ 100 uu/s (100) | ≤ 12° (12°) |
+| tap boost + roll-out | ≤ 3 uu (3) | < 3 uu/s (3) | 0° |
+| handbrake powerslide | qualitative (slides, spins > 120°, scrubs speed) | | |
+
+The fixture was produced by running the real RocketSim (ZealanL/RocketSim **v2.2.1** + Bullet, via
+`rocketsim-rs`) on a generated flat-floor collision mesh (no Rocket League assets involved; the
+generator tool stays out of this repo).
+
+`HandlingConfig` fields marked *calibrated* in `src/config.rs` (`steer_gain_low_speed`,
+`steer_gain_full_speed`, `grip_rate`, `turn_scrub`) are approximations fitted to that fixture, not
+upstream RL constants; everything else is a cited RocketSim constant or derived from one.
 
 ## Configuration
 
@@ -71,14 +104,16 @@ core math:
 
 ```rust
 let mut cfg = MechanicsConfig::default();
-cfg.boost.used_per_second = 50.0;   // full tank now lasts 2 s
-cfg.boost.accel_ground = 500.0;
-cfg.tick_rate = 60.0;               // dt = 1/60
+cfg.boost.used_per_second = 50.0;      // full tank now lasts 2 s
+cfg.handling.wheelbase = 170.0;        // lazier steering
+cfg.handling.throttle_accel = 800.0;   // slower acceleration
+cfg.handling.grip_rate = 12.0;         // looser rear end
+cfg.tick_rate = 60.0;                  // dt = 1/60
 ```
 
 ## Provenance & licence
 
-* Mechanics constants and step logic are ported from [RocketSim](https://github.com/ZealanL/RocketSim)
+* Mechanics constants, curves and step logic are ported from [RocketSim](https://github.com/ZealanL/RocketSim)
   (MIT) and cross-checked against [rocketsim-rs](https://github.com/VirxEC/rocketsim-rs) (MIT).
   Every constant cites `file:line`; see [`docs/CITATIONS.md`](docs/CITATIONS.md).
 * No Rocket League assets, map data, collision meshes or asset loaders are included or loaded — math
@@ -88,9 +123,9 @@ cfg.tick_rate = 60.0;               // dt = 1/60
 ## Roadmap
 
 - [x] **Task 1** — workspace scaffold, state/config/consts, boost example, reference tests
-- [ ] **Task 2** — car movement (throttle / steer / ground) + RocketSim reference fixture
+- [x] **Task 2** — car movement (throttle / steer / ground) + RocketSim reference fixture
 - [ ] **Task 3** — boost + jump / double-jump / dodge + aerial control
 - [ ] **Task 4** — ball physics + bounces
 - [ ] **Task 5** — unit-conversion layer + config + `CollisionWorld` trait
-- [ ] **Task 6** — engine adapter via C ABI (engine + unit scale to be confirmed)
+- [ ] **Task 6** — Skate 3 CE plugin adapter via C ABI (`docs/SKATE3_PLUGIN.md`)
 - [ ] **Task 7** — porting guide
