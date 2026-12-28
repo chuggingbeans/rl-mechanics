@@ -67,8 +67,13 @@ fn in_patch(p: Vec3, patch: &Patch) -> bool {
 }
 
 /// Self-contained Rocket League soccar arena collision world.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct SoccarArena;
+///
+/// Patches are built once by [`SoccarArena::standard`] and stored here so the hot
+/// `CollisionWorld` query path does not allocate per query.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SoccarArena {
+    patches: Vec<Patch>,
+}
 
 impl SoccarArena {
     pub const FIELD_HALF_LENGTH: f32 = FIELD_HALF_LENGTH;
@@ -80,10 +85,12 @@ impl SoccarArena {
     pub const GOAL_BACK_X: f32 = GOAL_BACK_X;
 
     pub fn standard() -> Self {
-        Self
+        Self {
+            patches: Self::build_patches(),
+        }
     }
 
-    fn patches(&self) -> Vec<Patch> {
+    fn build_patches() -> Vec<Patch> {
         let hl = FIELD_HALF_LENGTH;
         let hw = FIELD_HALF_WIDTH;
         let cz = CEILING_Z;
@@ -200,7 +207,8 @@ impl SoccarArena {
 
     pub fn pads(&self) -> Vec<(Vec3, BoostPadKind)> {
         let mut pads: Vec<(Vec3, BoostPadKind)> = Vec::new();
-        // 6 big pads (100 boost): 4 corners inset + 2 mid-field sides (central symmetry).
+        // 6 big pads (100 boost): 4 corners inset + 2 mid-field sides. Symmetric model layout
+        // approximating the RL soccar pads (NOT verified RL coordinates).
         let big_positions = [
             (3584.0, 2304.0),
             (3584.0, -2304.0),
@@ -212,22 +220,24 @@ impl SoccarArena {
         for (x, y) in big_positions {
             pads.push((Vec3::new(x, y, 0.0), BoostPadKind::Big));
         }
-        // 28 small pads (12 boost): 14 base positions + their central opposites.
+        // 28 small pads (12 boost): 14 bases + their central opposites. Chosen so every pad sits
+        // at least 300 uu inside the walls (|x| <= 4820, |y| <= 3796) and no pad lands on a big pad
+        // or within 200 uu of another pad. Symmetric model layout (approximation).
         let small_bases = [
-            (2048.0, 0.0),
-            (2048.0, 1024.0),
-            (2048.0, -1024.0),
-            (2048.0, 2048.0),
-            (2048.0, -2048.0),
-            (1024.0, 3072.0),
-            (0.0, 3072.0),
-            (3072.0, 0.0),
-            (3072.0, 1024.0),
-            (3072.0, -1024.0),
-            (4096.0, 2048.0),
-            (4096.0, -2048.0),
             (1024.0, 0.0),
             (0.0, 1024.0),
+            (2048.0, 1024.0),
+            (2048.0, -1024.0),
+            (3072.0, 0.0),
+            (0.0, 2048.0),
+            (3072.0, 2048.0),
+            (3072.0, -2048.0),
+            (1024.0, 3072.0),
+            (4096.0, 0.0),
+            (4096.0, 2048.0),
+            (4096.0, -2048.0),
+            (2048.0, 3072.0),
+            (1024.0, 2048.0),
         ];
         for (x, y) in small_bases {
             pads.push((Vec3::new(x, y, 0.0), BoostPadKind::Small));
@@ -244,7 +254,7 @@ impl CollisionWorld for SoccarArena {
             return None;
         }
         let mut best: Option<RayHit> = None;
-        for patch in self.patches() {
+        for patch in &self.patches {
             let denom = dir.dot(patch.normal);
             if denom >= -1e-6 {
                 continue;
@@ -271,7 +281,7 @@ impl CollisionWorld for SoccarArena {
     fn sweep_sphere(&self, from: Vec3, to: Vec3, radius: f32) -> Option<SphereHit> {
         let delta = to - from;
         let mut best: Option<SphereHit> = None;
-        for patch in self.patches() {
+        for patch in &self.patches {
             let s0 = (from - patch.point).dot(patch.normal) - radius;
             let ds = delta.dot(patch.normal);
             let fraction = if s0 <= 0.0 {

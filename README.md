@@ -46,7 +46,7 @@ crates/rl_mechanics/                 pure Rust core (only dependency: glam math)
   tests/air_reference.rs             jump, double jump, forward/back/side dodges, pitch/yaw/roll, air throttle vs RocketSim
   tests/ball_reference.rs            drop bounces, roll-out, arcs, spin-curved bounces, speed/spin clamps vs RocketSim
   tests/world_reference.rs           FlatFloor/PlaneWorld, wall & ceiling bounces, raised floor, ledge, Units, Simulation, slopes
-  tests/task7_smoke.rs               wall driving, curved ramp, try_stick_to_wall, SoccarArena pads/bounces
+  tests/arena_walls.rs               wall driving, curved ramp, try_stick_to_wall, SoccarArena pads/bounces
   tests/hitbox_reference.rs          Octane/Dominus hitbox values, box contact geometry, car-ball impulse + curve
   tests/fixtures/task2_octane.csv    RocketSim v2.2.1 ground reference trajectories (Octane, flat floor, 120 Hz)
   tests/fixtures/task3_octane.csv    RocketSim v2.2.1 jump/dodge/aerial reference trajectories
@@ -163,7 +163,7 @@ end-of-tick clamps `|vel| <= 6000 uu/s`, `|w| <= 6 rad/s`.
 * `try_stick_to_wall(car, wall_normal, cfg)` (re-exported) hands a fast car onto a wall: keeps speed,
   faces up the wall, grounds it (model const `WALL_STICK_MIN_SPEED = 550` uu/s, a model parameter).
 * `SoccarArena` implements `CollisionWorld` against the standard soccar arena (10240 × 8192 uu,
-  ceiling 2044, goal openings 1786 × 642.775, depth 880) plus 6 big + 28 small boost pads.
+  ceiling 2044, goal openings 1786 × 642.775, depth 880) Boost pads use a symmetric model layout (6 big + 28 small) approximating RL soccar pads; coordinates are not verified RL values.
 
 **Still placeholders / later tasks:** the car ground model lands the car origin (3D chassis/wheel
 box vs world contacts, e.g. hitbox corner sweeps against a host `CollisionWorld`, is left to the
