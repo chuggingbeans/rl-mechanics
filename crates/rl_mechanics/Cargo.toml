@@ -1,0 +1,17 @@
+[package]
+name = "rl_mechanics"
+description = "Engine-agnostic Rocket League mechanics core: car movement, boost, jumps/dodges, aerial control and ball physics. Pure Rust, no engine dependencies."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+keywords = ["rocket-league", "physics", "simulation", "game-mechanics", "gamedev"]
+categories = ["game-development", "simulation"]
+
+[dependencies]
+glam = { workspace = true }
+
+[[example]]
+name = "boost_2s"
+path = "examples/boost_2s.rs"
