@@ -81,6 +81,7 @@ fn air_boost_uses_air_acceleration() {
     let dt = cfg.tick_dt();
     let mut car = full_tank_ground_car();
     car.is_on_ground = false;
+    car.pos.z = 500.0; // airborne above the flat floor
     let controls = CarControls::boost_only();
     for _ in 0..cfg.ticks(2.0) {
         step_car(&mut car, &controls, &cfg, dt);

@@ -167,3 +167,92 @@ pub const OCTANE_WHEELBASE: f32 = 51.25 - (-33.75);
 pub const OCTANE_FRONT_WHEEL_RADIUS: f32 = 12.5;
 /// Octane back wheel radius. Source: `CarConfig.cpp:48` (`BACK_WHEEL_RADS[0] = 15.00f`).
 pub const OCTANE_BACK_WHEEL_RADIUS: f32 = 15.0;
+
+// =====================================================================================================================
+// Task 3 — jump, double jump, dodge (flip) and aerial control (RocketSim v2.2.1)
+// =====================================================================================================================
+
+/// Air throttle acceleration (no boost), uu/s², along the car's forward direction.
+/// Source: `RocketSim/src/RLConst.h:92` (`THROTTLE_AIR_ACCEL = 200/3.f`), applied at `Sim/Car/Car.cpp:679-681`.
+pub const THROTTLE_AIR_ACCEL: f32 = 200.0 / 3.0;
+
+/// Sustained jump acceleration while the jump extends, uu/s².
+/// Source: `RocketSim/src/RLConst.h:94` (`JUMP_ACCEL = 4375.f / 3.f`), applied at `Sim/Car/Car.cpp:570-590`.
+pub const JUMP_ACCEL: f32 = 4375.0 / 3.0;
+
+/// Immediate upward velocity given when a jump (or double jump) starts, uu/s.
+/// Source: `RocketSim/src/RLConst.h:95` (`JUMP_IMMEDIATE_FORCE = 875.f / 3.f`), applied as impulse at `Car.cpp:566-567, 748-749`.
+pub const JUMP_IMMEDIATE_FORCE: f32 = 875.0 / 3.0;
+
+/// Minimum jump duration (s): the jump keeps applying force this long even if the button is released.
+/// Source: `RocketSim/src/RLConst.h:96` (`JUMP_MIN_TIME = 0.025f`), `Car.cpp:563-590`.
+pub const JUMP_MIN_TIME: f32 = 0.025;
+
+/// Extra time (s) before the jump state resets after landing.
+/// Source: `RocketSim/src/RLConst.h:97` (`JUMP_RESET_TIME_PAD = (1 / 40.f)`), `Car.cpp:553`.
+pub const JUMP_RESET_TIME_PAD: f32 = 1.0 / 40.0;
+
+/// Maximum jump hold time (s) while the jump button stays down.
+/// Source: `RocketSim/src/RLConst.h:98` (`JUMP_MAX_TIME = 0.2f`), `Car.cpp:563`.
+pub const JUMP_MAX_TIME: f32 = 0.2;
+
+/// Jump acceleration scale used before `JUMP_MIN_TIME` (`Car.cpp:575-579`).
+/// Source: `RocketSim/src/Sim/Car/Car.cpp:577` (`JUMP_PRE_MIN_ACCEL_SCALE = 0.62f`).
+pub const JUMP_PRE_MIN_ACCEL_SCALE: f32 = 0.62;
+
+/// Maximum delay (s) after the first jump during which the second jump button press gives a double jump or dodge.
+/// Source: `RocketSim/src/RLConst.h:99` (`DOUBLEJUMP_MAX_DELAY = 1.25f`), `Car.cpp:703`.
+pub const DOUBLEJUMP_MAX_DELAY: f32 = 1.25;
+
+/// Input magnitude threshold of |pitch|+|yaw|+|roll| for the second jump to be a dodge instead of a double jump.
+/// Source: `RocketSim/src/Sim/Car/CarConfig/CarConfig.h:37` (`float dodgeDeadzone = 0.5f`), used at `Car.cpp:705-706`.
+pub const DODGE_DEADZONE: f32 = 0.5;
+
+/// Vertical velocity multiplier per 120 Hz tick while `FLIP_Z_DAMP_START..FLIP_Z_DAMP_END` of a flip.
+/// Source: `RocketSim/src/RLConst.h:102-104`, applied at `Car.cpp:768-771`.
+pub const FLIP_Z_DAMP_120: f32 = 0.35;
+/// Source: `RLConst.h:103` (`FLIP_Z_DAMP_START = 0.15f`).
+pub const FLIP_Z_DAMP_START: f32 = 0.15;
+/// Source: `RLConst.h:104` (`FLIP_Z_DAMP_END = 0.21f`).
+pub const FLIP_Z_DAMP_END: f32 = 0.21;
+
+/// Duration (s) of a dodge's rotational torque.
+/// Source: `RocketSim/src/RLConst.h:105` (`FLIP_TORQUE_TIME = 0.65f`), used at `Car.cpp:615, 766`.
+pub const FLIP_TORQUE_TIME: f32 = 0.65;
+
+/// Extra time (s) after a flip during which pitch air control is locked.
+/// Source: `RocketSim/src/RLConst.h:108` (`FLIP_PITCHLOCK_EXTRA_TIME = 0.3f`), used at `Car.cpp:653`.
+pub const FLIP_PITCHLOCK_EXTRA_TIME: f32 = 0.3;
+
+/// Initial dodge velocity scale, uu/s.
+/// Source: `RocketSim/src/RLConst.h:109` (`FLIP_INITIAL_VEL_SCALE = 500.f`), used at `Car.cpp:737`.
+pub const FLIP_INITIAL_VEL_SCALE: f32 = 500.0;
+
+/// Dodge angular acceleration for side dodges (roll axis), rad/s² (see `Car.cpp:628-630`).
+/// Source: `RocketSim/src/RLConst.h:110` (`FLIP_TORQUE_X = 260.f`).
+pub const FLIP_TORQUE_X: f32 = 260.0;
+/// Dodge angular acceleration for forward/back dodges (pitch axis), rad/s².
+/// Source: `RocketSim/src/RLConst.h:111` (`FLIP_TORQUE_Y = 224.f`).
+pub const FLIP_TORQUE_Y: f32 = 224.0;
+
+/// Forward dodges keep their initial speed scale at any speed; backwards dodges scale up with speed.
+/// Source: `RocketSim/src/RLConst.h:112-115` (`FLIP_FORWARD/SIDE/BACKWARD_IMPULSE_MAX_SPEED_SCALE`, `FLIP_BACKWARD_IMPULSE_SCALE_X`).
+pub const FLIP_FORWARD_IMPULSE_MAX_SPEED_SCALE: f32 = 1.0;
+/// Source: `RLConst.h:113` (`FLIP_SIDE_IMPULSE_MAX_SPEED_SCALE = 1.9f`).
+pub const FLIP_SIDE_IMPULSE_MAX_SPEED_SCALE: f32 = 1.9;
+/// Source: `RLConst.h:114` (`FLIP_BACKWARD_IMPULSE_MAX_SPEED_SCALE = 2.5f`).
+pub const FLIP_BACKWARD_IMPULSE_MAX_SPEED_SCALE: f32 = 2.5;
+/// Source: `RLConst.h:115` (`FLIP_BACKWARD_IMPULSE_SCALE_X = 16.f / 15.f`).
+pub const FLIP_BACKWARD_IMPULSE_SCALE_X: f32 = 16.0 / 15.0;
+
+/// Scales air-control torques & damping into rad/s² (`Car.cpp:660-677`).
+/// Source: `RocketSim/src/RLConst.h:124` (`CAR_TORQUE_SCALE = 2 * M_PI / (1 << 16) * 1000`).
+pub const CAR_TORQUE_SCALE: f32 = 2.0 * std::f32::consts::PI / 65536.0 * 1000.0;
+
+/// Air-control torque vector (pitch, yaw, roll) before `CAR_TORQUE_SCALE`.
+/// Source: `RocketSim/src/RLConst.h:150` (`CAR_AIR_CONTROL_TORQUE = Vec(130, 95, 400)`), used at `Car.cpp:658-660`.
+pub const CAR_AIR_CONTROL_TORQUE: [f32; 3] = [130.0, 95.0, 400.0];
+
+/// Air-control damping vector (pitch, yaw, roll) in the same units as `CAR_AIR_CONTROL_TORQUE`.
+/// Source: `RocketSim/src/RLConst.h:151` (`CAR_AIR_CONTROL_DAMPING = Vec(30, 20, 50)`), used at `Car.cpp:667-672`.
+pub const CAR_AIR_CONTROL_DAMPING: [f32; 3] = [30.0, 20.0, 50.0];

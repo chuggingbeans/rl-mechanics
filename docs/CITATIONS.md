@@ -90,12 +90,51 @@ ball parked out of the way). Columns: `scenario,tick,t,x,y,z,vx,vy,vz,fx,fy,fz,o
 boosting,supersonic,handbrake`. The generator (dev-only, not shipped) ran the real C++ simulator;
 the CSV is the contract the tests assert against (tolerances in `tests/car_ground_reference.rs`).
 
+## Task 3 constants (`crates/rl_mechanics/src/consts.rs` + `AirConfig`)
+
+| Rust constant | Value | Upstream citation (`RocketSim/src/...`) |
+|---|---|---|
+| `THROTTLE_AIR_ACCEL` | `200/3` | `RLConst.h:92`, `Car.cpp:679-681` |
+| `JUMP_ACCEL` / `JUMP_IMMEDIATE_FORCE` | `4375/3` / `875/3` | `RLConst.h:94` / `RLConst.h:95`, `Car.cpp:566-567, 589` |
+| `JUMP_MIN_TIME` / `JUMP_RESET_TIME_PAD` / `JUMP_MAX_TIME` | `0.025` / `1/40` / `0.2` | `RLConst.h:96` / `:97` / `:98` |
+| `JUMP_PRE_MIN_ACCEL_SCALE` | `0.62` | `Car.cpp:577` |
+| `DOUBLEJUMP_MAX_DELAY` | `1.25` | `RLConst.h:99`, `Car.cpp:703` |
+| `DODGE_DEADZONE` | `0.5` | `Sim/Car/CarConfig/CarConfig.h:37`, `Car.cpp:705-706` |
+| `FLIP_Z_DAMP_120` / `FLIP_Z_DAMP_START` / `FLIP_Z_DAMP_END` | `0.35` / `0.15` / `0.21` | `RLConst.h:102` / `:103` / `:104`, `Car.cpp:768-771` |
+| `FLIP_TORQUE_TIME` | `0.65` | `RLConst.h:105`, `Car.cpp:615, 766` |
+| `FLIP_PITCHLOCK_EXTRA_TIME` | `0.3` | `RLConst.h:108`, `Car.cpp:653` |
+| `FLIP_INITIAL_VEL_SCALE` | `500` | `RLConst.h:109`, `Car.cpp:737` |
+| `FLIP_TORQUE_X` / `FLIP_TORQUE_Y` | `260` / `224` | `RLConst.h:110` / `:111`, `Car.cpp:628-630` |
+| `FLIP_FORWARD/SIDE/BACKWARD_IMPULSE_MAX_SPEED_SCALE` | `1.0` / `1.9` / `2.5` | `RLConst.h:112` / `:113` / `:114`, `Car.cpp:739-741` |
+| `FLIP_BACKWARD_IMPULSE_SCALE_X` | `16/15` | `RLConst.h:115`, `Car.cpp:744` |
+| `CAR_TORQUE_SCALE` | `2?/65536?1000` | `RLConst.h:124`, `Car.cpp:660, 673` |
+| `CAR_AIR_CONTROL_TORQUE` | `[130, 95, 400]` | `RLConst.h:150`, `Car.cpp:658-660` |
+| `CAR_AIR_CONTROL_DAMPING` | `[30, 20, 50]` | `RLConst.h:151`, `Car.cpp:667-672` |
+
+### Task 3 logic
+
+| Rust (`src/sim.rs`) | Upstream | Mirrored |
+|---|---|---|
+| ground jump start | `Car.cpp:551-571` | jump-reset rule (`:551-560`), immediate impulse (`:566-567`) |
+| `air_step` jump force | `Car.cpp:573-595` | min-time / button-held continuation, 0.62 pre-min scale, `jump_time` counter |
+| `air_step` dodge/double jump | `Car.cpp:684-797` | air-time bookkeeping, 1.25 s window, dodge deadzone, dodge impulse scaling, `flipRelTorque`, double-jump impulse, flip z-damp, flip timers |
+| `air_step` angular phase | `Car.cpp:597-683` | flip torque, flip-cancel pitch scaling, air-control torque/damping, pitch lock after flip |
+| `air_step` integration | `Car.cpp:188-203` + Bullet `btRigidBody::integrateVelocities` | torque applied before orientation integration; `|ang_vel| ? 5.5`, `|vel| ? 2300` clamped at end of tick |
+| `air_step` air forces | `Car.cpp:679-681`, `Car.cpp:529-533`, gravity | air throttle, air boost, gravity |
+
+### Task 3 fixture
+
+`crates/rl_mechanics/tests/fixtures/task3_octane.csv` ? 11 scenarios recorded from RocketSim v2.2.1
+(Octane, flat floor, 120 Hz): `jump_tap`, `jump_hold`, `double_jump`, `dodge_forward`, `dodge_back`,
+`dodge_yaw_pos`, `dodge_yaw_neg`, `air_pitch`, `air_yaw`, `air_roll`, `air_throttle`. Dodge
+comparisons stop before the real car's 3D hitbox touches the floor (nose/tail/wheels); box-vs-floor
+collision response is out of scope until Task 5's `CollisionWorld`.
+
 ## Explicit placeholders (not yet a RocketSim port)
 
 | Rust function | State | Planned task |
 |---|---|---|
-| `step_car` airborne branch | gravity + boost thrust only | Task 3 (jump, double jump, dodge, air control) |
-| `step_car` ground contact | flat floor at the car's current `pos.z` | Task 5 (`CollisionWorld`) |
+| `step_car` ground/floor contact | flat floor `z = 0` for the car origin; no 3D hitbox vs floor/walls, no wheel suspension; no auto-flip/auto-roll | Task 5 (`CollisionWorld`) |
 | `step_ball` | gravity + semi-implicit Euler only | Task 4 (drag, bounce, restitution, spin) |
 
 ## Reference values (boost tests)

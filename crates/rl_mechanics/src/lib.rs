@@ -1,4 +1,4 @@
-//! # rl_mechanics
+﻿//! # rl_mechanics
 //!
 //! Engine-agnostic Rocket League mechanics core: car movement, boost accounting, jump /
 //! double-jump / dodge, aerial control, ball physics + bounces and boost pad data.
@@ -12,13 +12,13 @@
 //!
 //! | Task | Scope | State |
 //! |------|-------|-------|
-//! | 1 | Workspace scaffold, state/config/consts, boost example | ✅ done |
-//! | 2 | Car movement (throttle / steer / ground) + RocketSim reference fixture | ✅ done |
-//! | 3 | Boost, jump / double-jump / dodge, aerial control | ⏳ |
-//! | 4 | Ball physics + bounces | ⏳ |
-//! | 5 | Unit-conversion layer, config knobs, `CollisionWorld` trait | ⏳ |
-//! | 6 | One engine adapter via C ABI | ⏳ |
-//! | 7 | Porting guide | ⏳ |
+//! | 1 | Workspace scaffold, state/config/consts, boost example | done |
+//! | 2 | Car movement (throttle / steer / ground) + RocketSim reference fixture | done |
+//! | 3 | Jump / double-jump / dodge, aerial control | done |
+//! | 4 | Ball physics + bounces | next |
+//! | 5 | Unit-conversion layer, config knobs, `CollisionWorld` trait | pending |
+//! | 6 | Skate 3 CE plugin adapter via C ABI | pending |
+//! | 7 | Porting guide | pending |
 //!
 //! ```no_run
 //! use rl_mechanics::{step_car, CarControls, CarState, MechanicsConfig};
@@ -40,6 +40,6 @@ pub mod consts;
 pub mod sim;
 pub mod state;
 
-pub use config::{BoostConfig, HandlingConfig, MechanicsConfig};
+pub use config::{AirConfig, BoostConfig, HandlingConfig, MechanicsConfig};
 pub use sim::{curve, step_ball, step_boost, step_car};
 pub use state::{ArenaState, BallState, BoostPad, BoostPadKind, BoostState, CarControls, CarState};

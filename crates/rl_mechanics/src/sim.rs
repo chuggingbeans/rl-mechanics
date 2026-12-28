@@ -4,7 +4,10 @@
 //! * Task 2: ground driving — throttle / brake / coast, steering curves, powerslide (handbrake) and
 //!   lateral grip, ported from `Car::_UpdateWheels` (`Car.cpp:352-498`) with RocketSim's curves
 //!   (`RLConst.h:418-494`) and effective accelerations derived from `btVehicleRL.cpp`.
-//! * Tasks 3/4 (jump, double jump, dodge, air control, full ball physics) are ported later.
+//! * Task 3: jump, double jump, dodge (flip) and aerial control, ported from `Car::_UpdateJump`
+//!   (`Car.cpp:548-596`), `Car::_UpdateAirTorque` (`Car.cpp:597-683`) and
+//!   `Car::_UpdateDoubleJumpOrFlip` (`Car.cpp:684-797`).
+//! * Task 4 (full ball physics) is ported later; `step_ball` is still a placeholder.
 
 use glam::{Quat, Vec3};
 
@@ -43,6 +46,17 @@ fn sign(x: f32) -> f32 {
         -1.0
     } else {
         0.0
+    }
+}
+
+/// Yaw (rad about +Z) of a body orientation, robust even when the body is pitched or rolled.
+fn flat_yaw(rot: Quat) -> f32 {
+    let f = rot * Vec3::X;
+    if f.x.hypot(f.y) > 0.2 {
+        f.y.atan2(f.x)
+    } else {
+        let r = rot * Vec3::Y;
+        (-r.x).atan2(r.y)
     }
 }
 
@@ -96,42 +110,75 @@ pub fn step_boost(boost: &mut BoostState, boost_requested: bool, cfg: &BoostConf
 
 /// Step one car by `dt` seconds.
 ///
-/// **Grounded (`is_on_ground == true`) — Task 2:** full Rocket League ground handling:
-/// throttle / brake / coast (`Car.cpp:371-411`), steering angle curve and handbrake powerslide
-/// blend (`Car.cpp:416-427`, `RLConst.h:418-443`), drive-speed torque curve (`RLConst.h:447-453`),
-/// lateral grip cut by the handbrake (`RLConst.h:483-487`), boost thrust (`Car.cpp:529-533,
-/// RLConst.h:59-60`), speed clamps (`Car.cpp:188-191`) and the supersonic flag with its maintain
-/// window (`Car.cpp:156-175`, `RLConst.h:69-76`).
+/// * **On the ground** (`is_on_ground == true`): Rocket League ground handling (Task 2) —
+///   throttle / brake / coast (`Car.cpp:371-411`), steering curve & handbrake powerslide blend
+///   (`Car.cpp:416-427`, `RLConst.h:418-443`), drive torque curve (`RLConst.h:447-453`), lateral
+///   grip cut by handbrake (`RLConst.h:483-487`), boost thrust (`Car.cpp:529-533`), speed clamps
+///   (`Car.cpp:188-191`). A jump press on the ground applies `JUMP_IMMEDIATE_FORCE` along the body's
+///   up axis and leaves the ground (`Car.cpp:566-571`).
+/// * **Airborne**: gravity, airborne jump force (`Car.cpp:573-590`), double jump / dodge
+///   (`Car.cpp:684-797`), dodge torque & flip-cancel, air control torques + damping
+///   (`Car.cpp:597-683`), no-boost air throttle (`Car.cpp:679-681`) and air boost thrust
+///   (`RLConst.h:60`); orientation is integrated from angular velocity and velocities are clamped at
+///   `CAR_MAX_SPEED` / `CAR_MAX_ANG_SPEED` (`Car.cpp:188-203`).
+/// * **Supersonic** flag with maintain window (`Car.cpp:156-175`) every tick.
 ///
-/// **Airborne (`is_on_ground == false`):** gravity + boost thrust only until Task 3 adds jump,
-/// double jump, dodge and air control.
-///
-/// Ground contact is assumed to be a flat floor at the car's current `pos.z` for now; engine
-/// supplied ground/wall queries (`CollisionWorld`) arrive in Task 5.
+/// Ground contact is a flat floor at `z = 0`; engine-provided colliders (`CollisionWorld`) arrive
+/// in Task 5. Auto-flip / auto-roll on partial wheel contact are not modelled.
 pub fn step_car(car: &mut CarState, controls: &CarControls, cfg: &MechanicsConfig, dt: f32) {
     // `Car.cpp:374`: the boost button only counts as throttle while the tank still has boost at
     // the start of the tick (before `step_boost` drains it).
     let boost_engine = controls.boost && car.boost.amount > 0.0;
     let boosting = step_boost(&mut car.boost, controls.boost, &cfg.boost, dt);
+    let jump_pressed = controls.jump && !car.last_jump_pressed;
+
+    // Jump reset on the ground (`Car.cpp:551-560`): after a jump shorter than the min time + reset
+    // pad the jump state is held, otherwise the first jump is re-armed.
+    if car.is_on_ground && !car.is_jumping {
+        if car.has_jumped && car.jump_time < cfg.air.jump_min_time + cfg.air.jump_reset_time_pad {
+            // Keep the jump state for now: we might still be leaving the ground.
+        } else {
+            car.has_jumped = false;
+            car.jump_time = 0.0;
+        }
+    }
+
+    // Start a jump from the ground (`Car.cpp:566-571`): impulse along the up axis, and the car is
+    // airborne from this tick on (the ground model has no suspension travel).
+    let mut jumped_from_ground = false;
+    if car.is_on_ground && jump_pressed && !car.is_jumping {
+        jumped_from_ground = true;
+        car.vel += car.up() * cfg.air.jump_immediate_force;
+        car.is_jumping = true;
+        car.jump_time = 0.0;
+        car.has_jumped = true;
+        car.has_double_jumped = false;
+        car.has_flipped = false;
+        car.is_flipping = false;
+        car.flip_time = 0.0;
+        car.flip_rel_torque = Vec3::ZERO;
+        car.air_time = 0.0;
+        car.air_time_since_jump = 0.0;
+        car.is_on_ground = false;
+    }
 
     if car.is_on_ground {
         ground_step(car, controls, cfg, boosting, boost_engine, dt);
+        // On the ground the double jump / flip are re-armed every tick (`Car.cpp:689-695`).
+        car.has_double_jumped = false;
+        car.has_flipped = false;
+        car.air_time = 0.0;
+        car.air_time_since_jump = 0.0;
+        car.flip_time = 0.0;
     } else {
-        car.vel += cfg.gravity * dt;
-        if boosting {
-            car.vel += car.forward() * (cfg.boost.accel_air * dt);
-        }
-        let sp = car.vel.length();
-        if sp > cfg.car_max_speed {
-            car.vel *= cfg.car_max_speed / sp;
-        }
-        car.pos += car.vel * dt;
+        air_step(car, controls, cfg, boosting, jump_pressed && !jumped_from_ground, dt);
     }
 
+    car.last_jump_pressed = controls.jump;
     update_supersonic(car, cfg, dt);
 }
 
-/// Ground handling for one tick on a flat floor.
+/// Ground handling for one tick on a flat floor (`Car::_UpdateWheels`, `Car.cpp:352-498`).
 fn ground_step(
     car: &mut CarState,
     controls: &CarControls,
@@ -143,8 +190,7 @@ fn ground_step(
     let h = &cfg.handling;
 
     // Current heading (yaw about +Z, CCW positive).
-    let f0 = car.forward();
-    let mut yaw = f0.y.atan2(f0.x);
+    let mut yaw = flat_yaw(car.rot);
     let fwd = Vec3::new(yaw.cos(), yaw.sin(), 0.0);
     let mut v_long = car.vel.dot(fwd);
 
@@ -235,6 +281,208 @@ fn ground_step(
     car.rot = Quat::from_rotation_z(yaw);
     car.ang_vel = Vec3::new(0.0, 0.0, omega);
     car.pos += car.vel * dt;
+}
+
+/// Airborne handling for one tick: jump force, double jump / dodge, dodge torque & air control,
+/// air forces, integration and clamps. Rocketsim references: `Car.cpp:573-797`, `:597-683`.
+fn air_step(car: &mut CarState, controls: &CarControls, cfg: &MechanicsConfig, boosting: bool, jump_pressed: bool, dt: f32) {
+    let air = &cfg.air;
+    let tick_scale = dt * 120.0; // `tickTimeScale = tickTime / (1/120.f)` (Car.cpp:686)
+
+    let fwd0 = car.forward();
+    let up0 = car.up();
+    let right0 = car.rot * Vec3::Y;
+    let fwd_speed_pre = car.vel.dot(fwd0); // forwardSpeed_UU at the start of the tick (Car.cpp:121)
+
+    // Air time bookkeeping (`Car.cpp:688-702`).
+    car.air_time += dt;
+    if car.has_jumped && !car.is_jumping {
+        car.air_time_since_jump += dt;
+    } else {
+        car.air_time_since_jump = 0.0;
+    }
+
+    // ---------------- angular phase: dodge torque + air control torque (`Car.cpp:597-683`) ----------
+    let mut omega = car.ang_vel; // rad/s, world space
+    let dir_pitch_right = -right0;
+    let dir_yaw_up = up0;
+    let dir_roll_forward = -fwd0;
+
+    if car.is_flipping {
+        car.is_flipping = car.has_flipped && car.flip_time < air.flip_torque_time; // Car.cpp:614-615
+    }
+
+    let mut do_air_control = false;
+    if car.is_flipping {
+        let rel = car.flip_rel_torque;
+        if rel != Vec3::ZERO {
+            // Flip cancel: holding the same pitch direction as the dodge scales the dodge pitch torque down
+            // and re-enables air control (`Car.cpp:621-640`).
+            let mut pitch_scale = 1.0;
+            if rel.y != 0.0 && controls.pitch != 0.0 && sign(rel.y) == sign(controls.pitch) {
+                pitch_scale = 1.0 - controls.pitch.abs().min(1.0);
+                do_air_control = true;
+            }
+            let rel2 = Vec3::new(rel.x, rel.y * pitch_scale, 0.0);
+            car.flip_rel_torque = rel2;
+            // Dodge torque is applied in body space: Δω_local = relDodgeTorque * (FLIP_TORQUE_X, FLIP_TORQUE_Y, 0) * dt.
+            // (RocketSim passes I_world * R * dodgeTorque into Bullet's applyTorque, which cancels the inverse
+            // inertia, so the angular acceleration is independent of the inertia tensor — Car.cpp:627-630.)
+            let dodge_local = Vec3::new(rel2.x * air.flip_torque_x, rel2.y * air.flip_torque_y, 0.0);
+            omega += (car.rot * dodge_local) * dt;
+        } else {
+            do_air_control = true; // stalled flip: allow air control (`Car.cpp:633-636`)
+        }
+    } else {
+        do_air_control = true;
+    }
+
+    if do_air_control {
+        let mut pitch_torque_scale = 1.0;
+        if car.is_flipping {
+            pitch_torque_scale = 0.0; // `Car.cpp:648-649`
+        } else if car.has_flipped && car.flip_time < air.flip_torque_time + air.flip_pitchlock_extra_time {
+            pitch_torque_scale = 0.0; // pitch lock after a flip (`Car.cpp:650-654`)
+        }
+        let torque = if controls.pitch != 0.0 || controls.yaw != 0.0 || controls.roll != 0.0 {
+            dir_pitch_right * (controls.pitch * pitch_torque_scale * air.air_control_torque[0])
+                + dir_yaw_up * (controls.yaw * air.air_control_torque[1])
+                + dir_roll_forward * (controls.roll * air.air_control_torque[2])
+        } else {
+            Vec3::ZERO
+        };
+        let damp_pitch = dir_pitch_right.dot(omega)
+            * air.air_control_damping[0]
+            * (1.0 - (controls.pitch * pitch_torque_scale).abs());
+        let damp_yaw = dir_yaw_up.dot(omega) * air.air_control_damping[1] * (1.0 - controls.yaw.abs());
+        let damp_roll = dir_roll_forward.dot(omega) * air.air_control_damping[2];
+        let damping = dir_yaw_up * damp_yaw + dir_pitch_right * damp_pitch + dir_roll_forward * damp_roll;
+        // Same inertia-cancelled form as RocketSim: Δω_world = (torque - damping) * CAR_TORQUE_SCALE * dt.
+        omega += (torque - damping) * (air.car_torque_scale * dt);
+    }
+
+    // ---------------- jump force (`Car.cpp:562-595`, airborne part) --------------------------------
+    if car.is_jumping {
+        if car.jump_time < air.jump_min_time || (controls.jump && car.jump_time < air.jump_max_time) {
+            car.is_jumping = true;
+        } else {
+            car.is_jumping = false;
+        }
+    }
+    if car.is_jumping {
+        car.has_jumped = true;
+        let mut accel = air.jump_accel;
+        if car.jump_time < air.jump_min_time {
+            accel *= air.jump_pre_min_accel_scale; // `JUMP_PRE_MIN_ACCEL_SCALE` (Car.cpp:577)
+        }
+        car.vel += up0 * (accel * dt);
+    }
+    if car.is_jumping || car.has_jumped {
+        car.jump_time += dt;
+    }
+
+    // ---------------- second jump / dodge (`Car.cpp:684-797`) -------------------------------------
+    if jump_pressed && car.air_time_since_jump < air.doublejump_max_delay {
+        let input_magnitude = controls.yaw.abs() + controls.pitch.abs() + controls.roll.abs();
+        let is_flip_input = input_magnitude >= air.dodge_deadzone;
+        let can_use = !car.has_double_jumped && !car.has_flipped;
+        if can_use {
+            if is_flip_input {
+                // Begin flipping (`Car.cpp:712-745`).
+                car.flip_time = 0.0;
+                car.has_flipped = true;
+                car.is_flipping = true;
+                let forward_speed_ratio = fwd_speed_pre.abs() / cfg.car_max_speed;
+                let mut dodge_dir = Vec3::new(-controls.pitch, controls.yaw + controls.roll, 0.0);
+                if (controls.yaw + controls.roll).abs() < 0.1 && controls.pitch.abs() < 0.1 {
+                    dodge_dir = Vec3::ZERO;
+                } else {
+                    dodge_dir = dodge_dir.normalize_or_zero();
+                }
+                car.flip_rel_torque = Vec3::new(-dodge_dir.y / tick_scale, dodge_dir.x / tick_scale, 0.0);
+                if dodge_dir.x.abs() < 0.1 {
+                    dodge_dir.x = 0.0;
+                }
+                if dodge_dir.y.abs() < 0.1 {
+                    dodge_dir.y = 0.0;
+                }
+                if dodge_dir != Vec3::ZERO {
+                    let dodge_backwards = if fwd_speed_pre.abs() < 100.0 {
+                        dodge_dir.x < 0.0
+                    } else {
+                        (dodge_dir.x >= 0.0) != (fwd_speed_pre >= 0.0)
+                    };
+                    let mut initial = dodge_dir * air.flip_initial_vel_scale;
+                    let max_x = if dodge_backwards {
+                        air.flip_backward_impulse_max_speed_scale
+                    } else {
+                        air.flip_forward_impulse_max_speed_scale
+                    };
+                    initial.x *= (max_x - 1.0) * forward_speed_ratio + 1.0;
+                    initial.y *= (air.flip_side_impulse_max_speed_scale - 1.0) * forward_speed_ratio + 1.0;
+                    if dodge_backwards {
+                        initial.x *= air.flip_backward_impulse_scale_x;
+                    }
+                    // Horizontal forward / side basis (`Car.cpp:741-744`).
+                    let f2 = Vec3::new(fwd0.x, fwd0.y, 0.0).normalize_or_zero();
+                    let r2 = Vec3::new(-f2.y, f2.x, 0.0);
+                    car.vel += f2 * initial.x + r2 * initial.y;
+                }
+            } else {
+                // Double jump: upward impulse only (`Car.cpp:746-751`).
+                car.vel += up0 * air.jump_immediate_force;
+                car.has_double_jumped = true;
+            }
+        }
+    }
+
+    // Flip timers + vertical velocity damping during the flip (`Car.cpp:756-795`).
+    if car.is_flipping {
+        car.flip_time += dt;
+        if car.flip_time <= air.flip_torque_time {
+            if car.flip_time >= air.flip_z_damp_start && (car.vel.z < 0.0 || car.flip_time < air.flip_z_damp_end) {
+                car.vel.z *= (1.0 - air.flip_z_damp_120).powf(tick_scale);
+            }
+        }
+    } else if car.has_flipped {
+        car.flip_time += dt;
+    }
+
+    // ---------------- air forces: gravity, air throttle, boost thrust ------------------------------
+    car.vel += cfg.gravity * dt;
+    if controls.throttle != 0.0 {
+        car.vel += fwd0 * (controls.throttle.clamp(-1.0, 1.0) * air.throttle_air_accel * dt); // Car.cpp:679-681
+    }
+    if boosting {
+        car.vel += fwd0 * (cfg.boost.accel_air * dt); // Car.cpp:529-533, RLConst.h:60
+    }
+
+    // ---------------- integrate orientation, then clamp velocities (`Car.cpp:188-203`) -------------
+    // Bullet integrates the transform with the post-torque angular velocity and RocketSim clamps
+    // |ang_vel| to CAR_MAX_ANG_SPEED at the end of the tick (`Car.cpp:193-202`).
+    let omega_local = car.rot.inverse() * omega;
+    car.rot = (car.rot * Quat::from_scaled_axis(omega_local * dt)).normalize();
+    let omega_len = omega.length();
+    if omega_len > CAR_MAX_ANG_SPEED {
+        omega *= CAR_MAX_ANG_SPEED / omega_len;
+    }
+    car.ang_vel = omega;
+
+    let sp = car.vel.length();
+    if sp > cfg.car_max_speed {
+        car.vel *= cfg.car_max_speed / sp;
+    }
+    car.pos += car.vel * dt;
+
+    // Landing on the flat floor z = 0.
+    if car.pos.z <= 0.0 && car.vel.z <= 0.0 {
+        car.pos.z = 0.0;
+        if car.vel.z < 0.0 {
+            car.vel.z = 0.0;
+        }
+        car.is_on_ground = true;
+        car.is_jumping = false;
+    }
 }
 
 /// Supersonic flag with the maintain window (`Car::_PostTickUpdate`, `Car.cpp:156-175`,

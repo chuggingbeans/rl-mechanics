@@ -3,7 +3,8 @@
 //! Conventions:
 //! * Positions/velocities are in Rocket League units (`uu`, 1 uu = 1 cm in the stock game) and
 //!   seconds; the unit-conversion layer arrives in Task 5.
-//! * Body frame: **+X forward, +Y left, +Z up** (right-handed). `CarState::forward()` is `rot * +X`.
+//! * Body/world frame: **+X forward, +Y toward the car's right-hand side (RocketSim's frame:
+//!   positive steer / yaw turn toward +Y), +Z up**. `CarState::forward()` is `rot * +X`.
 
 use glam::{Quat, Vec3};
 
@@ -92,16 +93,28 @@ pub struct CarState {
     pub is_supersonic: bool,
     /// Boost tank and timers.
     pub boost: BoostState,
-    /// Jump/dodge state (populated from Task 3 on).
+    /// Jump/dodge state (Task 3).
     pub has_jumped: bool,
     /// Whether the jump button is currently extending a jump.
     pub is_jumping: bool,
     /// Time spent in the current jump (s).
     pub jump_time: f32,
+    /// Whether a double jump was used since leaving the ground.
+    pub has_double_jumped: bool,
+    /// Whether a dodge (flip) was used since leaving the ground.
+    pub has_flipped: bool,
     /// Whether a dodge (flip) is in progress.
     pub is_flipping: bool,
     /// Time since the current dodge started (s).
     pub flip_time: f32,
+    /// Remaining relative dodge torque in body space (`Car.cpp:729, 624-630`); decays when flip-cancelling.
+    pub flip_rel_torque: Vec3,
+    /// Time spent airborne (s).
+    pub air_time: f32,
+    /// Time since the jump finished while airborne (s), for the double-jump window.
+    pub air_time_since_jump: f32,
+    /// Whether the jump button was held on the previous tick (for press-edge detection).
+    pub last_jump_pressed: bool,
     /// Powerslide / handbrake value, 0..=1 (`Car.cpp:361-367`).
     pub handbrake_val: f32,
     /// How long the car has been supersonic (s), for the supersonic maintain window (`Car.cpp:158-172`).
@@ -121,8 +134,14 @@ impl Default for CarState {
             has_jumped: false,
             is_jumping: false,
             jump_time: 0.0,
+            has_double_jumped: false,
+            has_flipped: false,
             is_flipping: false,
             flip_time: 0.0,
+            flip_rel_torque: Vec3::ZERO,
+            air_time: 0.0,
+            air_time_since_jump: 0.0,
+            last_jump_pressed: false,
             handbrake_val: 0.0,
             supersonic_time: 0.0,
         }

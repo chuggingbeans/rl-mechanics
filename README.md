@@ -5,15 +5,15 @@ boost, jump / double-jump / dodge, aerial control and ball physics — so it can
 engine (Unity, Unreal, Godot, custom) as a gameplay layer. Pure Rust core, **no engine dependencies,
 no Rocket League assets, no RNG, deterministic fixed timestep**.
 
-> **Status: Task 2 of 7 done.** Workspace, state/config/constants, boost and **ground car movement
-> (throttle / brake / coast / steering / handbrake)** are in place and validated against RocketSim
-> reference trajectories. Jump/dodge/aerial (Task 3), real ball physics (Task 4) and the Skate 3 CE
-> plugin adapter (Task 6, see [`docs/SKATE3_PLUGIN.md`](docs/SKATE3_PLUGIN.md)) come next.
+> **Status: Task 3 of 7 done.** Workspace, state/config/constants, boost, **ground car movement**
+> (throttle / brake / coast / steering / handbrake) and **jump / double jump / dodge / aerial control**
+> are in place and validated against RocketSim reference trajectories. Real ball physics (Task 4) and
+> the Skate 3 CE plugin adapter (Task 6, see [`docs/SKATE3_PLUGIN.md`](docs/SKATE3_PLUGIN.md)) come next.
 
 ## Quick start
 
 ```bash
-cargo test -p rl_mechanics                      # 18 tests: boost + ground movement vs RocketSim
+cargo test -p rl_mechanics                      # 26 tests: boost, ground movement, jumps/dodges/air vs RocketSim
 cargo run --example boost_2s -p rl_mechanics    # car holds boost on the ground for 2 s
 ```
 
@@ -34,7 +34,9 @@ crates/rl_mechanics/                 pure Rust core (only dependency: glam math)
   examples/boost_2s.rs               example binary
   tests/boost_reference.rs           boost accounting / thrust / latch / recharge tests
   tests/car_ground_reference.rs      throttle, boost, coast, brake, reverse, steering, handbrake vs RocketSim
-  tests/fixtures/task2_octane.csv    RocketSim v2.2.1 reference trajectories (Octane, flat floor, 120 Hz)
+  tests/air_reference.rs             jump, double jump, forward/back/side dodges, pitch/yaw/roll, air throttle vs RocketSim
+  tests/fixtures/task2_octane.csv    RocketSim v2.2.1 ground reference trajectories (Octane, flat floor, 120 Hz)
+  tests/fixtures/task3_octane.csv    RocketSim v2.2.1 jump/dodge/aerial reference trajectories
 docs/CITATIONS.md                    constant -> upstream file:line table (+ fitted constants)
 docs/SKATE3_PLUGIN.md                Skate 3 CE plugin adapter design (Task 6 target)
 ```
@@ -89,7 +91,18 @@ double jump, dodge, air control), `step_ball` (gravity + Euler — Task 4), flat
 | tap boost + roll-out | ≤ 3 uu (3) | < 3 uu/s (3) | 0° |
 | handbrake powerslide | qualitative (slides, spins > 120°, scrubs speed) | | |
 
-The fixture was produced by running the real RocketSim (ZealanL/RocketSim **v2.2.1** + Bullet, via
+**Task 3 fidelity vs RocketSim** (`tests/fixtures/task3_octane.csv`, 11 scenarios):
+
+| Scenario | Max position error | Max velocity error | Max orientation / ang-vel error |
+|---|---|---|---|
+| jump tap / hold / double jump | 3.9?4.5 uu | 5.5?6.8 uu/s | 1.0? / 0.05 rad/s |
+| forward dodge (to tick 48, before nose hits floor) | 1.5 uu | 5.5 uu/s | 0.5? / 0.05 rad/s |
+| backward dodge (to tick 80) | 1.7 uu | 5.5 uu/s | 0.5? / 0.05 rad/s |
+| side dodges +yaw / ?yaw (to tick 130, before landing) | 2.1 uu | 5.5 uu/s | 0.5? / 0.05 rad/s |
+| air pitch / yaw / roll (0.75 s) | 3.9 uu | 5.5 uu/s | 1.4? / 0.06 rad/s |
+| air throttle (0.75 s) | 4.0 uu | 5.8 uu/s | 1.0? / 0.05 rad/s |
+
+The fixtures were produced by running the real RocketSim (ZealanL/RocketSim **v2.2.1** + Bullet, via
 `rocketsim-rs`) on a generated flat-floor collision mesh (no Rocket League assets involved; the
 generator tool stays out of this repo).
 

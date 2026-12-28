@@ -86,6 +86,91 @@ impl Default for HandlingConfig {
     }
 }
 
+/// Jump, dodge and aerial control knobs (Task 3). Defaults are the stock Rocket League values
+/// cited in `consts.rs` (`RLConst.h:92-115, 124, 149-151`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AirConfig {
+    /// No-boost air throttle acceleration, uu/s² (`RLConst.h:92`).
+    pub throttle_air_accel: f32,
+    /// Sustained jump acceleration, uu/s² (`RLConst.h:94`).
+    pub jump_accel: f32,
+    /// Instant jump / double-jump velocity, uu/s (`RLConst.h:95`).
+    pub jump_immediate_force: f32,
+    /// Minimum jump duration, s (`RLConst.h:96`).
+    pub jump_min_time: f32,
+    /// Landing jump-reset padding, s (`RLConst.h:97`).
+    pub jump_reset_time_pad: f32,
+    /// Maximum jump hold, s (`RLConst.h:98`).
+    pub jump_max_time: f32,
+    /// Jump force scale before `jump_min_time` (`Car.cpp:577`).
+    pub jump_pre_min_accel_scale: f32,
+    /// Second-jump window, s (`RLConst.h:99`).
+    pub doublejump_max_delay: f32,
+    /// Directional input threshold for dodge vs double jump (`CarConfig.h:37`).
+    pub dodge_deadzone: f32,
+    /// Flip torque duration, s (`RLConst.h:105`).
+    pub flip_torque_time: f32,
+    /// Pitch-lock after a flip, s (`RLConst.h:108`).
+    pub flip_pitchlock_extra_time: f32,
+    /// Dodge initial speed, uu/s (`RLConst.h:109`).
+    pub flip_initial_vel_scale: f32,
+    /// Side (roll) dodge angular acceleration, rad/s² (`RLConst.h:110`).
+    pub flip_torque_x: f32,
+    /// Forward/back (pitch) dodge angular acceleration, rad/s² (`RLConst.h:111`).
+    pub flip_torque_y: f32,
+    /// Dodge speed scaling (`RLConst.h:112-115`).
+    pub flip_forward_impulse_max_speed_scale: f32,
+    /// `RLConst.h:113`.
+    pub flip_side_impulse_max_speed_scale: f32,
+    /// `RLConst.h:114`.
+    pub flip_backward_impulse_max_speed_scale: f32,
+    /// `RLConst.h:115`.
+    pub flip_backward_impulse_scale_x: f32,
+    /// Flip vertical damping factor per 120 Hz tick (`RLConst.h:102-104`).
+    pub flip_z_damp_120: f32,
+    /// `RLConst.h:103`.
+    pub flip_z_damp_start: f32,
+    /// `RLConst.h:104`.
+    pub flip_z_damp_end: f32,
+    /// Air-control scale (`RLConst.h:124`).
+    pub car_torque_scale: f32,
+    /// Air-control torque [pitch, yaw, roll] (`RLConst.h:150`).
+    pub air_control_torque: [f32; 3],
+    /// Air-control damping [pitch, yaw, roll] (`RLConst.h:151`).
+    pub air_control_damping: [f32; 3],
+}
+
+impl Default for AirConfig {
+    fn default() -> Self {
+        Self {
+            throttle_air_accel: THROTTLE_AIR_ACCEL,
+            jump_accel: JUMP_ACCEL,
+            jump_immediate_force: JUMP_IMMEDIATE_FORCE,
+            jump_min_time: JUMP_MIN_TIME,
+            jump_reset_time_pad: JUMP_RESET_TIME_PAD,
+            jump_max_time: JUMP_MAX_TIME,
+            jump_pre_min_accel_scale: JUMP_PRE_MIN_ACCEL_SCALE,
+            doublejump_max_delay: DOUBLEJUMP_MAX_DELAY,
+            dodge_deadzone: DODGE_DEADZONE,
+            flip_torque_time: FLIP_TORQUE_TIME,
+            flip_pitchlock_extra_time: FLIP_PITCHLOCK_EXTRA_TIME,
+            flip_initial_vel_scale: FLIP_INITIAL_VEL_SCALE,
+            flip_torque_x: FLIP_TORQUE_X,
+            flip_torque_y: FLIP_TORQUE_Y,
+            flip_forward_impulse_max_speed_scale: FLIP_FORWARD_IMPULSE_MAX_SPEED_SCALE,
+            flip_side_impulse_max_speed_scale: FLIP_SIDE_IMPULSE_MAX_SPEED_SCALE,
+            flip_backward_impulse_max_speed_scale: FLIP_BACKWARD_IMPULSE_MAX_SPEED_SCALE,
+            flip_backward_impulse_scale_x: FLIP_BACKWARD_IMPULSE_SCALE_X,
+            flip_z_damp_120: FLIP_Z_DAMP_120,
+            flip_z_damp_start: FLIP_Z_DAMP_START,
+            flip_z_damp_end: FLIP_Z_DAMP_END,
+            car_torque_scale: CAR_TORQUE_SCALE,
+            air_control_torque: CAR_AIR_CONTROL_TORQUE,
+            air_control_damping: CAR_AIR_CONTROL_DAMPING,
+        }
+    }
+}
+
 /// All mechanics knobs in one place. Start from `MechanicsConfig::default()` (stock Rocket League
 /// values) and override what you need; no code changes are required to retune the feel.
 #[derive(Debug, Clone, PartialEq)]
@@ -104,6 +189,8 @@ pub struct MechanicsConfig {
     pub boost: BoostConfig,
     /// Ground driving / steering knobs.
     pub handling: HandlingConfig,
+    /// Jump / dodge / aerial control knobs.
+    pub air: AirConfig,
 }
 
 impl Default for MechanicsConfig {
@@ -116,6 +203,7 @@ impl Default for MechanicsConfig {
             supersonic_start_speed: SUPERSONIC_START_SPEED,
             boost: BoostConfig::default(),
             handling: HandlingConfig::default(),
+            air: AirConfig::default(),
         }
     }
 }
