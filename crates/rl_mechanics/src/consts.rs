@@ -168,6 +168,15 @@ pub const OCTANE_FRONT_WHEEL_RADIUS: f32 = 12.5;
 /// Octane back wheel radius. Source: `CarConfig.cpp:48` (`BACK_WHEEL_RADS[0] = 15.00f`).
 pub const OCTANE_BACK_WHEEL_RADIUS: f32 = 15.0;
 
+// Octane wheel connection-point offsets (`CarConfig.cpp:63, 74` `FRONT_WHEELS_OFFSET[0]`,
+// `BACK_WHEELS_OFFSET[0]`): (x forward, y lateral magnitude, z up), uu.
+pub const OCTANE_FRONT_WHEEL_X: f32 = 51.25;
+pub const OCTANE_FRONT_WHEEL_Y: f32 = 25.90;
+pub const OCTANE_FRONT_WHEEL_Z: f32 = 20.755;
+pub const OCTANE_BACK_WHEEL_X: f32 = -33.75;
+pub const OCTANE_BACK_WHEEL_Y: f32 = 29.50;
+pub const OCTANE_BACK_WHEEL_Z: f32 = 20.755;
+
 // =====================================================================================================================
 // Task 3 — jump, double jump, dodge (flip) and aerial control (RocketSim v2.2.1)
 // =====================================================================================================================

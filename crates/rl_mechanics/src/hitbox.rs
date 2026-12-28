@@ -55,6 +55,28 @@ pub struct CarHitbox {
     pub front_wheel_radius: f32,
     /// Back wheel radius, uu (`BACK_WHEEL_RADS`).
     pub back_wheel_radius: f32,
+    /// Front wheel connection-point offset in car-local space (x forward, y lateral magnitude, z up),
+    /// uu (`FRONT_WHEELS_OFFSET`, `CarConfig.cpp:63` for Octane).
+    pub front_wheels_offset: Vec3,
+    /// Back wheel connection-point offset in car-local space (x forward, y lateral magnitude, z up),
+    /// uu (`BACK_WHEELS_OFFSET`, `CarConfig.cpp:74` for Octane).
+    pub back_wheels_offset: Vec3,
+    /// Alias of [`Self::front_wheels_offset`].
+    pub front_wheel_offset: Vec3,
+    /// Alias of [`Self::back_wheels_offset`].
+    pub back_wheel_offset: Vec3,
+    /// Front wheel forward offset (uu) = `front_wheels_offset.x`.
+    pub front_wheel_x: f32,
+    /// Front wheel lateral half-track (uu) = `front_wheels_offset.y`.
+    pub front_wheel_y: f32,
+    /// Front wheel height (uu) = `front_wheels_offset.z`.
+    pub front_wheel_z: f32,
+    /// Back wheel forward offset (uu) = `back_wheels_offset.x`.
+    pub back_wheel_x: f32,
+    /// Back wheel lateral half-track (uu) = `back_wheels_offset.y`.
+    pub back_wheel_y: f32,
+    /// Back wheel height (uu) = `back_wheels_offset.z`.
+    pub back_wheel_z: f32,
 }
 
 impl CarHitbox {
@@ -70,6 +92,16 @@ impl CarHitbox {
         elevation: 20.755,
         front_wheel_radius: 12.5,
         back_wheel_radius: 15.0,
+        front_wheels_offset: Vec3::new(51.25, 25.90, 20.755),
+        back_wheels_offset: Vec3::new(-33.75, 29.50, 20.755),
+        front_wheel_offset: Vec3::new(51.25, 25.90, 20.755),
+        back_wheel_offset: Vec3::new(-33.75, 29.50, 20.755),
+        front_wheel_x: 51.25,
+        front_wheel_y: 25.90,
+        front_wheel_z: 20.755,
+        back_wheel_x: -33.75,
+        back_wheel_y: 29.50,
+        back_wheel_z: 20.755,
     };
 
     /// **Dominus** hitbox — `HITBOX_SIZES[1] - 2.5` = `130.427 - 2.5`, `85.7799 - 2.5`, `33.8 - 2.5`;
@@ -84,6 +116,16 @@ impl CarHitbox {
         elevation: 15.75,
         front_wheel_radius: 12.0,
         back_wheel_radius: 13.5,
+        front_wheels_offset: Vec3::new(50.30, 31.10, 15.75),
+        back_wheels_offset: Vec3::new(-34.75, 33.00, 15.75),
+        front_wheel_offset: Vec3::new(50.30, 31.10, 15.75),
+        back_wheel_offset: Vec3::new(-34.75, 33.00, 15.75),
+        front_wheel_x: 50.30,
+        front_wheel_y: 31.10,
+        front_wheel_z: 15.75,
+        back_wheel_x: -34.75,
+        back_wheel_y: 33.00,
+        back_wheel_z: 15.75,
     };
 
     /// Octane preset.
@@ -238,6 +280,35 @@ impl CarHitbox {
         })
     }
 
+    /// The four wheel connection-point positions in car-local space, uu:
+    /// front-left, front-right, rear-left, rear-right.
+    pub fn wheel_local_positions(&self) -> [Vec3; 4] {
+        let f = self.front_wheels_offset;
+        let b = self.back_wheels_offset;
+        [
+            Vec3::new(f.x, f.y, f.z),
+            Vec3::new(f.x, -f.y, f.z),
+            Vec3::new(b.x, b.y, b.z),
+            Vec3::new(b.x, -b.y, b.z),
+        ]
+    }
+
+    /// Alias for [`Self::wheel_local_positions`].
+    pub fn local_wheel_positions(&self) -> [Vec3; 4] {
+        self.wheel_local_positions()
+    }
+
+    /// The four wheel connection-point positions in world space, uu.
+    pub fn wheel_positions(&self, car_pos: Vec3, rot: Quat) -> [Vec3; 4] {
+        self.wheel_local_positions()
+            .map(|p| car_pos + rot * p)
+    }
+
+    /// Alias for [`Self::wheel_positions`].
+    pub fn wheels(&self, car_pos: Vec3, rot: Quat) -> [Vec3; 4] {
+        self.wheel_positions(car_pos, rot)
+    }
+
     /// Distance from the box surface (negative inside) to a point, and closest point.
     pub fn distance_and_closest(&self, car_pos: Vec3, rot: Quat, point: Vec3) -> (f32, Vec3) {
         (
@@ -278,6 +349,9 @@ pub struct BallHitResult {
     pub normal_speed: f32,
     /// Extra impulse velocity added to the ball this tick, uu/s (RocketSim `extraHitVel`).
     pub extra_hit_vel: Option<Vec3>,
+    /// Whether this contact re-armed the car's flip/dodge (all four wheels touched the ball while
+    /// airborne). `false` for a normal hit or when the car is on the ground.
+    pub flip_reset: bool,
 }
 
 /// Resolve a ball overlapping the car's hitbox, including RocketSim's extra hit impulse.
@@ -295,6 +369,11 @@ pub struct BallHitResult {
 ///   and adds it at the end of the tick (`Ball.cpp:280`, `Ball::_FinishPhysicsTick`), which is
 ///   what this function does after the contact impulse.
 /// * ball speed is clamped to `cfg.ball_max_speed` afterwards (`Ball.cpp:126-131`).
+/// * **flip reset** (model mechanic, Task 8): while airborne, if the ball touches all four wheel
+///   spheres (`distance <= ball.radius + wheel.radius`), the car's jump/flip state is re-armed and
+///   `BallHitResult.flip_reset` is set. No extra impulse is added; the ball keeps the normal
+///   contact impulse. RocketSim only exposes `HasFlipReset`/`GotFlipReset` queries and does not
+///   simulate this.
 ///
 /// The ball is pushed out of the box along the contact normal by the penetration depth. Car
 /// rotation is not changed (the impulse updates the car's linear velocity only). Ball friction /
@@ -310,7 +389,54 @@ pub fn collide_car_ball(
     tick: u64,
 ) -> Option<BallHitResult> {
     let radius = cfg.ball.radius;
-    let contact = hitbox.sphere_contact(car.pos, car.rot, ball.pos, radius)?;
+
+    // Flip reset detection: while airborne, all four wheels' spheres must touch the ball.
+    // Wheel contact model: distance(ball centre, wheel centre) <= ball.radius + wheel.radius.
+    // (`CarConfig.cpp` `FRONT_WHEELS_OFFSET` / `BACK_WHEELS_OFFSET`; see `wheel_local_positions`.)
+    let airborne = !car.is_on_ground;
+    let flip_reset = airborne && {
+        let locals = hitbox.wheel_local_positions();
+        let radii = [
+            hitbox.front_wheel_radius,
+            hitbox.front_wheel_radius,
+            hitbox.back_wheel_radius,
+            hitbox.back_wheel_radius,
+        ];
+        locals
+            .iter()
+            .zip(radii.iter())
+            .all(|(local, wr)| {
+                let w = car.pos + car.rot * *local;
+                (ball.pos - w).length() <= radius + *wr
+            })
+    };
+
+    let contact = hitbox.sphere_contact(car.pos, car.rot, ball.pos, radius);
+
+    // If only the wheels touch (no box contact) but it is a flip reset, still report a hit result
+    // with no impulse and no extras.
+    let Some(contact) = contact else {
+        if flip_reset {
+            // Re-arm the car's flip/dodge state.
+            car.has_jumped = false;
+            car.has_double_jumped = false;
+            car.has_flipped = false;
+            car.is_flipping = false;
+            car.is_jumping = false;
+            car.flip_time = 0.0;
+            car.jump_time = 0.0;
+            car.flip_rel_torque = Vec3::ZERO;
+            car.air_time_since_jump = 0.0;
+            return Some(BallHitResult {
+                normal: Vec3::ZERO,
+                depth: 0.0,
+                normal_speed: 0.0,
+                extra_hit_vel: None,
+                flip_reset: true,
+            });
+        }
+        return None;
+    };
 
     // Velocities and relative position before anything is changed (RocketSim's callback runs
     // during collision detection, before Bullet's solver).
@@ -367,10 +493,23 @@ pub fn collide_car_ball(
         ball.vel *= cfg.ball_max_speed / sp;
     }
 
+    if flip_reset {
+        car.has_jumped = false;
+        car.has_double_jumped = false;
+        car.has_flipped = false;
+        car.is_flipping = false;
+        car.is_jumping = false;
+        car.flip_time = 0.0;
+        car.jump_time = 0.0;
+        car.flip_rel_torque = Vec3::ZERO;
+        car.air_time_since_jump = 0.0;
+    }
+
     Some(BallHitResult {
         normal: contact.normal,
         depth: contact.depth,
         normal_speed,
         extra_hit_vel,
+        flip_reset,
     })
 }

@@ -5,7 +5,7 @@ boost, jump / double-jump / dodge, aerial control and ball physics — so it can
 engine (Unity, Unreal, Godot, custom) as a gameplay layer. Pure Rust core, **no engine dependencies,
 no Rocket League assets, no RNG, deterministic fixed timestep**.
 
-> **Status: Task 6 of 7 done (framework side).** Workspace, state/config/constants, boost,
+> **Status: Task 8 of 8 done (framework side).** Workspace, state/config/constants, boost,
 > **ground car movement** (throttle / brake / coast / steering / handbrake), **jump / double jump /
 > dodge / aerial control**, **ball physics + bounces**, the **unit-conversion layer** (`Units`), a
 > host-agnostic **`CollisionWorld`** abstraction, a **`Simulation`** facade, and the real **car
@@ -17,7 +17,7 @@ no Rocket League assets, no RNG, deterministic fixed timestep**.
 ## Quick start
 
 ```bash
-cargo test -p rl_mechanics                      # 61 tests + 2 doctests: RocketSim fixtures, hitboxes/car-ball, worlds, terrain, units, Simulation, wall driving, SoccarArena
+cargo test -p rl_mechanics                      # 70 tests + 2 doctests: RocketSim fixtures, hitboxes/car-ball, worlds, terrain, units, Simulation, wall driving, SoccarArena, flip resets
 cargo run --example boost_2s -p rl_mechanics    # car holds boost on the ground for 2 s
 ```
 
@@ -48,6 +48,7 @@ crates/rl_mechanics/                 pure Rust core (only dependency: glam math)
   tests/world_reference.rs           FlatFloor/PlaneWorld, wall & ceiling bounces, raised floor, ledge, Units, Simulation, slopes
   tests/arena_walls.rs               wall driving, curved ramp, try_stick_to_wall, SoccarArena pads/bounces
   tests/hitbox_reference.rs          Octane/Dominus hitbox values, box contact geometry, car-ball impulse + curve
+  tests/flip_reset.rs                flip resets: all-four-wheels ball contact re-arms jump/dodge
   tests/fixtures/task2_octane.csv    RocketSim v2.2.1 ground reference trajectories (Octane, flat floor, 120 Hz)
   tests/fixtures/task3_octane.csv    RocketSim v2.2.1 jump/dodge/aerial reference trajectories
   tests/fixtures/task4_ball.csv      RocketSim v2.2.1 ball reference trajectories
@@ -164,6 +165,17 @@ end-of-tick clamps `|vel| <= 6000 uu/s`, `|w| <= 6 rad/s`.
   faces up the wall, grounds it (model const `WALL_STICK_MIN_SPEED = 550` uu/s, a model parameter).
 * `SoccarArena` implements `CollisionWorld` against the standard soccar arena (10240 × 8192 uu,
   ceiling 2044, goal openings 1786 × 642.775, depth 880) Boost pads use a symmetric model layout (6 big + 28 small) approximating RL soccar pads; coordinates are not verified RL values.
+
+**Task 8 — flip resets** (`src/hitbox.rs`, `src/state.rs`): while airborne, if the ball touches
+all four wheel spheres (distance from ball centre to wheel centre <= `ball.radius + wheel.radius`,
+wheel positions from `CarConfig.cpp` `FRONT_WHEELS_OFFSET` / `BACK_WHEELS_OFFSET`), the car's
+jump/flip state is re-armed (`has_jumped`, `has_double_jumped`, `has_flipped`, `is_flipping`,
+`is_jumping`, `flip_time`, `jump_time`, `flip_rel_torque` cleared, `air_time_since_jump = 0`),
+keeping `is_on_ground = false` and adding no extra impulse (the ball still receives the normal
+hitbox contact impulse). Reported as `BallHitResult.flip_reset`. Only triggers on actual contact
+that tick; no trigger on the ground. RocketSim only exposes `HasFlipReset`/`GotFlipReset` queries
+and does not simulate ball-based resets, so this is a model mechanic; wheel offsets are cited from
+`CarConfig.cpp`.
 
 **Still placeholders / later tasks:** the car ground model lands the car origin (3D chassis/wheel
 box vs world contacts, e.g. hitbox corner sweeps against a host `CollisionWorld`, is left to the

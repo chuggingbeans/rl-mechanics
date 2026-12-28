@@ -249,6 +249,24 @@ field 10240 × 8192 uu (X ∈ [-5120, 5120], Y ∈ [-4096, 4096]), ceiling 2044 
 1786 × 642.775 uu; goal depth 880 uu (back wall at |X| = 6000). Rectangular box (no curved corners)
 in this version. Boost pads: 6 big (100) + 28 small (12), symmetric about field centre, on the floor.
 
+### Flip resets (`src/hitbox.rs`) — model mechanic (RL rule, not simulated by RocketSim)
+
+RocketSim exposes only `CarState::HasFlipReset()` / `GotFlipReset()` (`Car.cpp:313-317`) queries and
+does **not** simulate ball-based flip resets, so this is a model mechanic following the Rocket
+League rule: a car in the air that touches the ball with all four wheels gets its flip/jump back.
+
+| Rust item | Rule / source | Notes |
+|---|---|---|
+| trigger condition | `!car.is_on_ground` AND all four wheel spheres touch the ball | wheel contact = `distance(ball centre, wheel centre) <= ball.radius + wheel.radius` |
+| wheel positions | `CarConfig.cpp` `FRONT_WHEELS_OFFSET` / `BACK_WHEELS_OFFSET` (`:63, 74` for Octane) | stored as `CarHitbox::front_wheels_offset` / `back_wheels_offset` (and `front_wheel_{x,y,z}` / `back_wheel_{x,y,z}`); Octane `(51.25, ±25.90, 20.755)` and `(-33.75, ±29.50, 20.755)`; Dominus `(50.30, ±31.10, 15.75)` and `(-34.75, ±33.00, 15.75)` |
+| wheel radii | `CarConfig.cpp` `FRONT_WHEEL_RADS` / `BACK_WHEEL_RADS` (`:43, 48`) | `CarHitbox::front_wheel_radius` / `back_wheel_radius` |
+| state reset | clear `has_jumped`, `has_double_jumped`, `has_flipped`, `is_flipping`, `is_jumping`, `flip_time`, `jump_time`, `flip_rel_torque`; set `air_time_since_jump = 0.0` | keeps `is_on_ground = false`; no impulse added to the car; ball still gets the normal hitbox contact impulse |
+| report | `BallHitResult.flip_reset: bool` | `true` only on an actual all-wheel contact that tick; `false` otherwise (including on the ground) |
+| window | none — triggers on each new all-wheel touch | after using the new flip, touching again with all four wheels resets once more |
+
+Wheel offsets are cited from `CarConfig.cpp`; the contact model (sphere-vs-sphere per wheel) is a
+model approximation documented here.
+
 ## Explicit placeholders (not yet a RocketSim port)
 
 | Rust function | State | Planned task |

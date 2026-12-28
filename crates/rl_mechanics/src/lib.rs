@@ -19,7 +19,8 @@
 //! | 4 | Ball physics + bounces | done |
 //! | 5 | Unit-conversion layer, `CollisionWorld` trait, `Simulation` facade | done |
 //! | 6 | Car hitboxes (Octane / Dominus) + car-ball contact | done |
-//! | 7 | Porting guide | pending |
+//! | 7 | Wall/steep-surface driving and `SoccarArena` | done |
+//! | 8 | Flip resets via all-four-wheels ball contact | done |
 //!
 //! Engine adapters live in their own repositories and depend on this core; the Skate 3 Community
 //! Edition plugin is at <https://github.com/chuggingbeans/rl-mechanics-skate3>.
