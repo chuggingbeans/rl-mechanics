@@ -17,7 +17,7 @@ no Rocket League assets, no RNG, deterministic fixed timestep**.
 ## Quick start
 
 ```bash
-cargo test -p rl_mechanics                      # 49 tests + 2 doctests: RocketSim fixtures, hitboxes/car-ball, worlds, units, Simulation
+cargo test -p rl_mechanics                      # 52 tests + 2 doctests: RocketSim fixtures, hitboxes/car-ball, worlds, terrain, units, Simulation
 cargo run --example boost_2s -p rl_mechanics    # car holds boost on the ground for 2 s
 ```
 
@@ -119,8 +119,13 @@ end-of-tick clamps `|vel| <= 6000 uu/s`, `|w| <= 6 rad/s`.
   `PlaneWorld` (a floor plus any walls/ceilings — arena boxes, ramps via planes, tests).
 * Car ground contact: `step_car_with` probes the drivable surface under the car origin with a
   downward ray (normal within 60° of +Z) and snaps to it, or goes airborne when there is nothing
-  below (driving off a ledge). Landings cast a downward ray from the previous position so fast
-  falls cannot tunnel.
+  below (driving off a ledge). The probe starts 30 uu above the car and reaches 25 uu below it, so
+  kerbs / low steps are climbed, downhill slopes keep the wheels planted, and a drop deeper than
+  that leaves the car airborne. On slopes the ground frame follows the terrain normal (the body
+  pitches/rolls with it), driving forces act in the tangent plane and gravity pulls along the
+  slope — on flat ground this is exactly the RocketSim flat-field behaviour. Landings cast a
+  downward ray starting slightly above the previous position so fast falls cannot tunnel and a
+  probe that begins touching or inside the surface still lands.
 * Ball world contact: `step_ball_with` sweeps the sphere from its previous to its new position;
   the first contact the sphere moves into resolves the bounce with the Task 4 restitution /
   friction / spin math against the hit normal (walls, ceilings, floors). Resting contact keeps

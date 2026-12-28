@@ -12,9 +12,11 @@
 //!   `Sim/MutatorConfig/MutatorConfig.cpp`, `RLConst.h:29-47, 117`).
 //! * Task 5: ground probes, landings and ball bounces go through the host-provided
 //!   [`CollisionWorld`] (`step_car_with`, `step_ball_with`); `step_car` / `step_ball` keep the
-//!   infinite flat floor at `z = 0` as the default [`FlatFloor`] world.
+//!   infinite flat floor at `z = 0` as the default [`FlatFloor`] world. Ground handling works on
+//!   slopes too: the car follows the terrain normal, gravity acts along the slope, and the ground
+//!   probe climbs low steps and bridges short drops.
 
-use glam::{Quat, Vec3};
+use glam::{Mat3, Quat, Vec3};
 
 use crate::collision::{CollisionWorld, FlatFloor};
 use crate::config::{BoostConfig, MechanicsConfig};
@@ -55,15 +57,46 @@ fn sign(x: f32) -> f32 {
     }
 }
 
-/// Yaw (rad about +Z) of a body orientation, robust even when the body is pitched or rolled.
-fn flat_yaw(rot: Quat) -> f32 {
-    let f = rot * Vec3::X;
-    if f.x.hypot(f.y) > 0.2 {
-        f.y.atan2(f.x)
-    } else {
-        let r = rot * Vec3::Y;
-        (-r.x).atan2(r.y)
+/// Minimum `normal.z` (cosine of the tilt from vertical) of a surface that counts as drivable
+/// ground: 0.5 is 60° off flat. Steeper surfaces are walls / cliffs for the car core (the host's
+/// body collision handles them).
+const GROUND_MIN_NORMAL_Z: f32 = 0.5;
+/// How far above the car origin the ground probe starts (uu). Covers step-ups (kerbs, low lips)
+/// and the climb of one tick of driving uphill at full speed (`CAR_MAX_SPEED` / 120 Hz).
+const GROUND_PROBE_UP: f32 = 30.0;
+/// How far below the car origin the ground probe reaches before the car is considered airborne
+/// (uu). Ledges shallower than this are followed without leaving the ground.
+const GROUND_SNAP_DOWN: f32 = 25.0;
+/// How far above the previous position the airborne landing ray starts (uu), so a probe that
+/// begins touching or slightly inside the surface still finds it.
+const LANDING_SKIN_UP: f32 = 8.0;
+
+/// Quaternion with local +X along `fwd` (unit), +Z along `up` (unit, perpendicular to `fwd`) and
+/// local +Y along `up × fwd` (the car's left; for `up = +Z` that is `(-fwd.y, fwd.x, 0)`).
+fn basis_quat(fwd: Vec3, up: Vec3) -> Quat {
+    let left = up.cross(fwd);
+    Quat::from_mat3(&Mat3::from_cols(fwd, left, up))
+}
+
+/// Re-orient `rot` so its up axis is `normal`, keeping the forward heading projected onto that
+/// surface (used on slopes and landings, where the car body follows the ground).
+fn align_to_normal(rot: Quat, normal: Vec3) -> Quat {
+    let up = normal.normalize_or_zero();
+    if up == Vec3::ZERO {
+        return rot;
     }
+    let mut f = rot * Vec3::X;
+    f -= up * f.dot(up);
+    let fwd = if f.length_squared() > 1e-4 {
+        f.normalize()
+    } else {
+        // Heading straight into/out of the surface: any perpendicular will do.
+        let h = if up.z.abs() < 0.9 { Vec3::Z } else { Vec3::X };
+        let p = h - up * h.dot(up);
+        if p.length_squared() > 1e-4 { p.normalize() } else { Vec3::Y }
+    };
+    let fwd = (fwd - up * fwd.dot(up)).normalize();
+    basis_quat(fwd, up)
 }
 
 /// Advance the boost tank/timers by one tick and return whether the car boosts this tick.
@@ -136,10 +169,14 @@ pub fn step_boost(
 ///
 /// Ground contact uses the host [`CollisionWorld`] (`step_car_with`; `step_car` uses the built-in
 /// [`FlatFloor`] at `z = 0`): a downward ray under the car origin probes the drivable surface
-/// (normal within 60° of +Z) and snaps the car to it, and a landing ray from the previous position
-/// catches falls. The car is landed at its origin (wheels/body box size is not part of the query),
-/// so body-box bounces off walls/floor and auto-flip / auto-roll on partial wheel contact are not
-/// modelled.
+/// (normal within 60° of +Z) and snaps the car to it. The probe starts 30 uu above the car and
+/// reaches 25 uu below it, so kerbs/low lips are climbed, downhill slopes keep the wheels planted,
+/// and a drop deeper than that leaves the car airborne. On a slope the driving model is evaluated
+/// in the ground's tangent plane, gravity pulls along the slope and the body is aligned to the
+/// surface normal (on flat ground this is exactly the old flat-field behaviour). In the air a
+/// landing ray from slightly above the previous position catches falls. The car is landed at its
+/// origin (wheels/body box size is not part of the query), so body-box bounces off walls/floor and
+/// auto-flip / auto-roll on partial wheel contact are not modelled.
 pub fn step_car(car: &mut CarState, controls: &CarControls, cfg: &MechanicsConfig, dt: f32) {
     step_car_with(car, controls, cfg, &FlatFloor, dt);
 }
@@ -213,7 +250,14 @@ pub fn step_car_with(
     update_supersonic(car, cfg, dt);
 }
 
-/// Ground handling for one tick on a flat floor (`Car::_UpdateWheels`, `Car.cpp:352-498`).
+/// Ground handling for one tick (`Car::_UpdateWheels`, `Car.cpp:352-498`) on whatever slope the
+/// car is resting on.
+///
+/// The driving model is Rocket League's flat-field one, evaluated in the ground's tangent plane:
+/// the car's up axis is the ground normal, throttle/brake/boost/steering act along the plane, and
+/// gravity pulls along the slope (zero on flat ground, so flat-floor behaviour is unchanged).
+/// After moving, the ground probe snaps the car to the surface under it and re-aligns the body to
+/// the new normal; no drivable surface within reach means the car leaves the ground.
 fn ground_step(
     car: &mut CarState,
     controls: &CarControls,
@@ -225,9 +269,16 @@ fn ground_step(
 ) {
     let h = &cfg.handling;
 
-    // Current heading (yaw about +Z, CCW positive).
-    let mut yaw = flat_yaw(car.rot);
-    let fwd = Vec3::new(yaw.cos(), yaw.sin(), 0.0);
+    // Tangent frame of the surface the car is resting on (its up axis follows the ground normal).
+    let n0 = car.up().normalize_or_zero();
+    let n0 = if n0 == Vec3::ZERO { Vec3::Z } else { n0 };
+    let mut fwd = car.rot * Vec3::X;
+    fwd -= n0 * fwd.dot(n0);
+    let mut fwd = if fwd.length_squared() > 1e-4 {
+        fwd.normalize()
+    } else {
+        align_to_normal(car.rot, n0) * Vec3::X
+    };
     let mut v_long = car.vel.dot(fwd);
 
     // Powerslide value ramps up while handbrake is held and decays otherwise (Car.cpp:361-367).
@@ -283,13 +334,14 @@ fn ground_step(
         + (1.0 - h.steer_gain_low_speed) * (speed / h.steer_gain_full_speed).min(1.0);
     let omega =
         (v_long * delta.tan() / h.wheelbase * gain).clamp(-CAR_MAX_ANG_SPEED, CAR_MAX_ANG_SPEED);
-    yaw += omega * dt;
+    // Turn the heading about the surface normal (about +Z on flat ground: yaw += omega * dt).
+    fwd = Quat::from_axis_angle(n0, omega * dt) * fwd;
+    fwd = (fwd - n0 * fwd.dot(n0)).normalize();
+    let left = n0.cross(fwd);
 
     // New body frame: the world velocity is re-projected, so turning at speed creates lateral slip.
-    let fwd = Vec3::new(yaw.cos(), yaw.sin(), 0.0);
-    let left = Vec3::new(-yaw.sin(), yaw.cos(), 0.0);
-    v_long = car.vel.x * fwd.x + car.vel.y * fwd.y;
-    let mut v_lat = car.vel.x * left.x + car.vel.y * left.y;
+    v_long = car.vel.dot(fwd);
+    let mut v_lat = car.vel.dot(left);
     let v_long_before = v_long;
 
     // Boost thrust along the forward axis (`Car.cpp:529-533`, `RLConst.h:59`).
@@ -324,27 +376,34 @@ fn ground_step(
 
     // Rebuild velocity and clamp to the maximum car speed (`Car.cpp:188-191`).
     let mut vel = fwd * v_long + left * v_lat;
-    vel.z = 0.0;
+    // Gravity along the slope: the component of gravity in the ground plane (exactly zero on flat
+    // ground). Downhill speeds the car up, uphill slows it down; the throttle/brake/coast forces
+    // above are unchanged, so flat-floor behaviour matches RocketSim tick for tick.
+    let g = cfg.gravity;
+    vel += (g - n0 * g.dot(n0)) * dt;
     let sp = vel.length();
     if sp > cfg.car_max_speed {
         vel *= cfg.car_max_speed / sp;
     }
     car.vel = vel;
 
-    // On the ground the body stays upright; yaw about +Z is the whole orientation.
-    car.rot = Quat::from_rotation_z(yaw);
-    car.ang_vel = Vec3::new(0.0, 0.0, omega);
+    // On the ground the body follows the surface: heading about the surface normal, up along it.
+    car.rot = basis_quat(fwd, n0);
+    car.ang_vel = n0 * omega;
     car.pos += car.vel * dt;
 
     // Wheel/ground probe through the host's colliders: snap to the surface below the car, or go
     // airborne when there is nothing drivable underneath (drove off a ledge).
     match ground_probe(car, world) {
         Some((gap, normal)) => {
-            car.pos += normal * (-gap);
+            // `gap` is the vertical distance from the surface to the car origin; move along the
+            // normal onto the surface plane.
+            car.pos -= normal * (gap * normal.z);
             let vn = car.vel.dot(normal);
             if vn < 0.0 {
                 car.vel -= normal * vn;
             }
+            car.rot = align_to_normal(car.rot, normal);
         }
         None => {
             car.is_on_ground = false;
@@ -352,17 +411,21 @@ fn ground_step(
     }
 }
 
-/// Downward ground probe under the car origin: returns `(gap, normal)` where `gap` is how far the
-/// surface is below the car's ground reference (0 = resting, negative = penetrating).
+/// Downward ground probe under the car origin: returns `(gap, normal)` where `gap` is the vertical
+/// distance from the car's ground reference to the surface below it (0 = resting, negative = the
+/// surface is above the reference, e.g. a step-up or a hill climbed in this tick).
+///
+/// The ray starts [`GROUND_PROBE_UP`] above the car so a kerb/low lip up to that height is climbed
+/// by snapping onto it, and the climb of one tick of full-speed driving uphill does not put the
+/// ray start inside the hill. It reaches [`GROUND_SNAP_DOWN`] below the car; beyond that the car
+/// is airborne.
 fn ground_probe(car: &CarState, world: &dyn CollisionWorld) -> Option<(f32, Vec3)> {
-    const PROBE_UP: f32 = 2.0;
-    const SNAP_DOWN: f32 = 4.0;
-    let origin = car.pos + Vec3::Z * PROBE_UP;
-    let hit = world.raycast(origin, Vec3::NEG_Z, PROBE_UP + SNAP_DOWN)?;
-    if hit.normal.z < 0.5 {
+    let origin = car.pos + Vec3::Z * GROUND_PROBE_UP;
+    let hit = world.raycast(origin, Vec3::NEG_Z, GROUND_PROBE_UP + GROUND_SNAP_DOWN)?;
+    if hit.normal.z < GROUND_MIN_NORMAL_Z {
         return None; // too steep / a wall, not drivable ground
     }
-    Some((hit.distance - PROBE_UP, hit.normal))
+    Some((hit.distance - GROUND_PROBE_UP, hit.normal))
 }
 
 /// Airborne handling for one tick: jump force, double jump / dodge, dodge torque & air control,
@@ -577,17 +640,29 @@ fn air_step(
     let prev = car.pos;
     car.pos += car.vel * dt;
 
-    // Landing: probe straight down from the previous position so fast falls cannot tunnel.
-    let drop = prev.z - car.pos.z;
-    if drop > 0.0 && car.vel.z < 0.0 {
-        if let Some(hit) = world.raycast(prev, Vec3::NEG_Z, drop + 1.0) {
-            if hit.normal.z >= 0.5 {
-                car.pos = hit.point;
-                if car.vel.z < 0.0 {
-                    car.vel.z = 0.0;
+    // Landing: probe straight down at the new position, starting a little above the previous
+    // height and ending just below the new one, so fast falls cannot tunnel and a probe that
+    // begins touching (or slightly inside) the surface still finds it. Only a drivable surface
+    // (normal within 60° of +Z) lands the car; steeper surfaces are walls/cliffs for the host's
+    // body collision to resolve.
+    if car.vel.z < 0.0 {
+        let top = prev.z.max(car.pos.z) + LANDING_SKIN_UP;
+        let bottom = car.pos.z - 1.0;
+        let len = top - bottom;
+        if len > 0.0 {
+            let origin = Vec3::new(car.pos.x, car.pos.y, top);
+            if let Some(hit) = world.raycast(origin, Vec3::NEG_Z, len) {
+                if hit.normal.z >= GROUND_MIN_NORMAL_Z {
+                    car.pos = hit.point;
+                    let n = hit.normal;
+                    let vn = car.vel.dot(n);
+                    if vn < 0.0 {
+                        car.vel -= n * vn;
+                    }
+                    car.rot = align_to_normal(car.rot, n);
+                    car.is_on_ground = true;
+                    car.is_jumping = false;
                 }
-                car.is_on_ground = true;
-                car.is_jumping = false;
             }
         }
     }

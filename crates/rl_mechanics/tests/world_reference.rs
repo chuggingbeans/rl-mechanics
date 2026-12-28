@@ -543,6 +543,209 @@ fn car_drives_off_a_ledge_and_falls() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Terrain: slopes, steps and robust landings
+// ---------------------------------------------------------------------------------------------
+
+/// Flat floor strips along +X: `strips[i] = (start_x, floor_z)`, sorted by `start_x` (a kerb or
+/// low ledge is two strips). A downward ray that starts touching or inside the floor returns
+/// `None`, like a physics engine's sweep for a probe that is already in contact (the real Skate 3
+/// host does this), which is what made the old landing check fall through the map.
+struct StripWorld {
+    strips: Vec<(f32, f32)>,
+}
+
+impl StripWorld {
+    fn floor_at(&self, x: f32) -> f32 {
+        let mut z = self.strips[0].1;
+        for &(start, h) in &self.strips {
+            if x >= start {
+                z = h;
+            }
+        }
+        z
+    }
+}
+
+impl CollisionWorld for StripWorld {
+    fn raycast(&self, origin: Vec3, direction: Vec3, max_distance: f32) -> Option<RayHit> {
+        let d = direction.normalize_or_zero();
+        if d.z >= -1e-6 || d.x.abs() > 1e-6 || d.y.abs() > 1e-6 {
+            return None; // these tests only send vertical probes
+        }
+        let h = self.floor_at(origin.x);
+        if origin.z <= h {
+            return None; // starts touching or inside the solid
+        }
+        let t = (origin.z - h) / -d.z;
+        if t > max_distance {
+            return None;
+        }
+        Some(RayHit {
+            distance: t,
+            point: Vec3::new(origin.x, origin.y, h),
+            normal: Vec3::Z,
+        })
+    }
+
+    fn sweep_sphere(&self, from: Vec3, to: Vec3, radius: f32) -> Option<SphereHit> {
+        let h = self.floor_at(from.x);
+        let s0 = from.z - radius - h;
+        if s0 <= 0.0 {
+            return None;
+        }
+        let ds = to.z - from.z;
+        if ds < 0.0 && s0 + ds <= 0.0 {
+            let fraction = s0 / -ds;
+            let center = from + (to - from) * fraction;
+            return Some(SphereHit {
+                fraction,
+                center,
+                point: Vec3::new(center.x, center.y, h),
+                normal: Vec3::Z,
+            });
+        }
+        None
+    }
+}
+
+/// Plane rising along +X at `angle` (rad): ground normal and the orientation of a car facing
+/// uphill aligned to it.
+fn uphill_slope(angle: f32) -> (Vec3, Quat) {
+    let n = Vec3::new(-angle.sin(), 0.0, angle.cos());
+    (n, Quat::from_rotation_y(-angle))
+}
+
+#[test]
+fn car_drives_on_slopes_aligned_to_the_ground_normal() {
+    let c = cfg();
+    let dt = c.tick_dt();
+    let throttle = CarControls { throttle: 1.0, ..Default::default() };
+    let angle = 20.0f32.to_radians();
+
+    // Flat reference with the same throttle.
+    let mut flat = CarState { is_on_ground: true, ..Default::default() };
+    for _ in 0..120 {
+        step_car_with(&mut flat, &throttle, &c, &FlatFloor, dt);
+    }
+    let flat_speed = flat.vel.length();
+
+    // Uphill: the car stays on the plane, its body follows the normal and gravity slows the climb.
+    let (n, rot) = uphill_slope(angle);
+    let world = PlaneWorld { planes: vec![Plane::new(Vec3::ZERO, n)] };
+    let mut climber = CarState { pos: Vec3::ZERO, rot, is_on_ground: true, ..Default::default() };
+    for tick in 0..120 {
+        let ctl = CarControls { steer: if tick >= 60 { 0.3 } else { 0.0 }, ..throttle };
+        step_car_with(&mut climber, &ctl, &c, &world, dt);
+        assert!(climber.is_on_ground, "uphill: grounded at tick {tick}");
+        assert!((climber.up() - n).length() < 1e-3, "uphill tick {tick}: up {:?} vs normal {:?}", climber.up(), n);
+        assert!(climber.pos.dot(n).abs() < 1e-1, "uphill tick {tick}: on the plane (signed distance {})", climber.pos.dot(n));
+    }
+    assert!(climber.pos.z > 20.0, "climbed the slope: {:?}", climber.pos);
+    assert!(climber.vel.length() < flat_speed - 15.0, "gravity slowed the climb: {} vs flat {}", climber.vel.length(), flat_speed);
+
+    // Downhill: the same throttle goes faster, and coasting from rest rolls downhill.
+    let (nd, rotd) = uphill_slope(-angle);
+    let world_d = PlaneWorld { planes: vec![Plane::new(Vec3::ZERO, nd)] };
+    let mut descender = CarState { pos: Vec3::ZERO, rot: rotd, is_on_ground: true, ..Default::default() };
+    for tick in 0..120 {
+        step_car_with(&mut descender, &throttle, &c, &world_d, dt);
+        assert!(descender.is_on_ground, "downhill: grounded at tick {tick}");
+        assert!((descender.up() - nd).length() < 1e-3, "downhill tick {tick}: up {:?} vs normal {:?}", descender.up(), nd);
+    }
+    assert!(descender.vel.length() > flat_speed + 15.0, "gravity sped up the descent: {} vs flat {}", descender.vel.length(), flat_speed);
+    assert!(descender.pos.x > 0.0 && descender.pos.z < -20.0, "descended the slope: {:?}", descender.pos);
+
+    let mut roller = CarState { pos: Vec3::ZERO, rot: rotd, is_on_ground: true, vel: Vec3::new(600.0, 0.0, 0.0), ..Default::default() };
+    for _ in 0..60 {
+        step_car_with(&mut roller, &CarControls::default(), &c, &world_d, dt);
+    }
+    let mut flat_roller = CarState { is_on_ground: true, vel: Vec3::new(600.0, 0.0, 0.0), ..Default::default() };
+    for _ in 0..60 {
+        step_car_with(&mut flat_roller, &CarControls::default(), &c, &FlatFloor, dt);
+    }
+    assert!(roller.vel.length() > flat_roller.vel.length() + 50.0, "coasting downhill keeps more speed ({} vs flat {})", roller.vel.length(), flat_roller.vel.length());
+
+    // A jump from the slope pushes off along the surface normal and lands back on the plane.
+    let mut jumper = CarState { pos: Vec3::ZERO, rot, is_on_ground: true, ..Default::default() };
+    step_car_with(&mut jumper, &CarControls { jump: true, ..Default::default() }, &c, &world, dt);
+    assert!(!jumper.is_on_ground, "jump leaves the slope");
+    let mut landed = false;
+    for _ in 0..400 {
+        step_car_with(&mut jumper, &CarControls::default(), &c, &world, dt);
+        if jumper.is_on_ground {
+            landed = true;
+            break;
+        }
+    }
+    assert!(landed, "landed back on the slope: {:?}", jumper.pos);
+    assert!(jumper.pos.dot(n).abs() < 1e-1 && (jumper.up() - n).length() < 1e-3, "landed aligned to the slope: up {:?}", jumper.up());
+}
+
+#[test]
+fn ground_probe_climbs_low_steps_and_bridges_small_drops() {
+    let c = cfg();
+    let dt = c.tick_dt();
+    // Flat, then an 18 uu (18 cm) kerb-like step up, then a 12 uu step down.
+    let world = StripWorld { strips: vec![(0.0, 0.0), (40.0, 18.0), (140.0, 6.0)] };
+    let mut car = CarState { pos: Vec3::ZERO, is_on_ground: true, ..Default::default() };
+    let throttle = CarControls { throttle: 1.0, ..Default::default() };
+    let mut saw_top = false;
+    let mut saw_lower = false;
+    for tick in 0..360 {
+        step_car_with(&mut car, &throttle, &c, &world, dt);
+        let expected = world.floor_at(car.pos.x);
+        assert!(car.is_on_ground, "glued to the steps at tick {tick} (x={}, z={})", car.pos.x, car.pos.z);
+        assert!(
+            (car.pos.z - expected).abs() < 0.05,
+            "tick {tick}: z={} expected {expected} at x={}",
+            car.pos.z,
+            car.pos.x
+        );
+        if (40.0..100.0).contains(&car.pos.x) && car.pos.z > 17.9 {
+            saw_top = true;
+        }
+        if car.pos.x > 160.0 && (car.pos.z - 6.0).abs() < 0.05 {
+            saw_lower = true;
+        }
+    }
+    assert!(saw_top, "climbed the 18 uu step: {:?}", car.pos);
+    assert!(saw_lower && car.pos.x > 200.0, "stepped down 12 uu and kept driving: {:?}", car.pos);
+}
+
+#[test]
+fn landing_works_when_the_probe_starts_touching_or_slightly_buried() {
+    let c = cfg();
+    let dt = c.tick_dt();
+    let world = StripWorld { strips: vec![(0.0, 0.0)] }; // flat floor that ignores touching rays
+
+    // A falling car that ends a tick at/below the surface still lands: the landing ray starts
+    // above the previous position, so it finds the floor even though the origin is on/inside it.
+    let mut car = CarState {
+        pos: Vec3::ZERO,
+        vel: Vec3::new(400.0, 0.0, -30.0),
+        is_on_ground: false,
+        ..Default::default()
+    };
+    step_car_with(&mut car, &CarControls::default(), &c, &world, dt);
+    assert!(car.is_on_ground, "landed on a floor at the origin: pos {:?} vel {:?}", car.pos, car.vel);
+    assert!(car.pos.z.abs() < 1e-3, "on the surface: z={}", car.pos.z);
+    assert!(car.vel.z.abs() < 1e-3, "no downward speed after landing: {}", car.vel.z);
+
+    // A free fall from 120 uu: stays airborne, then lands on the floor.
+    let mut car = CarState { pos: Vec3::new(0.0, 0.0, 120.0), is_on_ground: false, ..Default::default() };
+    let mut air_ticks = 0;
+    for _ in 0..300 {
+        step_car_with(&mut car, &CarControls::default(), &c, &world, dt);
+        if car.is_on_ground {
+            break;
+        }
+        air_ticks += 1;
+    }
+    assert!(air_ticks > 10, "fell for a while before landing: {air_ticks} ticks");
+    assert!(car.is_on_ground && car.pos.z.abs() < 1e-3, "landed on the floor: pos {:?} vel {:?}", car.pos, car.vel);
+}
+
+// ---------------------------------------------------------------------------------------------
 // Units
 // ---------------------------------------------------------------------------------------------
 
