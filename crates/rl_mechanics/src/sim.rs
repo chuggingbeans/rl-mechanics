@@ -15,6 +15,10 @@
 //!   infinite flat floor at `z = 0` as the default [`FlatFloor`] world. Ground handling works on
 //!   slopes too: the car follows the terrain normal, gravity acts along the slope, and the ground
 //!   probe climbs low steps and bridges short drops.
+//!
+//! * Task 7: wall/steep-surface driving — the ground probe follows the car's up axis, air landings
+//!   accept steep surfaces (`normal.z > -0.2`), and `try_stick_to_wall` hands a fast car onto a
+//!   wall. `SoccarArena` (see `crate::arena`) provides the standard soccar arena collision world.
 
 use glam::{Mat3, Quat, Vec3};
 
@@ -57,10 +61,6 @@ fn sign(x: f32) -> f32 {
     }
 }
 
-/// Minimum `normal.z` (cosine of the tilt from vertical) of a surface that counts as drivable
-/// ground: 0.5 is 60° off flat. Steeper surfaces are walls / cliffs for the car core (the host's
-/// body collision handles them).
-const GROUND_MIN_NORMAL_Z: f32 = 0.5;
 /// How far above the car origin the ground probe starts (uu). Covers step-ups (kerbs, low lips)
 /// and the climb of one tick of driving uphill at full speed (`CAR_MAX_SPEED` / 120 Hz).
 const GROUND_PROBE_UP: f32 = 30.0;
@@ -310,9 +310,17 @@ fn ground_step(
             }
         } else {
             // Coasting: 0.15 brake above the stopping speed, full brake below it (`Car.cpp:396-402`).
+            // On a slope/wall gravity has a tangential component, so a full stop would pin the car
+            // against gravity; there we keep the coasting factor so gravity can slide it
+            // (model behaviour, flat ground is unaffected because the tangent is zero).
             engine_throttle = 0.0;
+            let gravity_tangent = (cfg.gravity - n0 * cfg.gravity.dot(n0)).length();
             real_brake = if v_long.abs() < STOPPING_FORWARD_VEL {
-                1.0
+                if gravity_tangent > 1e-3 {
+                    COASTING_BRAKE_FACTOR
+                } else {
+                    1.0
+                }
             } else {
                 COASTING_BRAKE_FACTOR
             };
@@ -396,9 +404,10 @@ fn ground_step(
     // airborne when there is nothing drivable underneath (drove off a ledge).
     match ground_probe(car, world) {
         Some((gap, normal)) => {
-            // `gap` is the vertical distance from the surface to the car origin; move along the
-            // normal onto the surface plane.
-            car.pos -= normal * (gap * normal.z);
+            // Snap along the probe axis (the car's up axis) onto the surface plane. On flat ground
+            // this is the same vertical snap as before; on walls it pins the car to the wall so it
+            // does not drift off the surface while sliding.
+            car.pos -= n0 * gap;
             let vn = car.vel.dot(normal);
             if vn < 0.0 {
                 car.vel -= normal * vn;
@@ -420,10 +429,24 @@ fn ground_step(
 /// ray start inside the hill. It reaches [`GROUND_SNAP_DOWN`] below the car; beyond that the car
 /// is airborne.
 fn ground_probe(car: &CarState, world: &dyn CollisionWorld) -> Option<(f32, Vec3)> {
-    let origin = car.pos + Vec3::Z * GROUND_PROBE_UP;
-    let hit = world.raycast(origin, Vec3::NEG_Z, GROUND_PROBE_UP + GROUND_SNAP_DOWN)?;
-    if hit.normal.z < GROUND_MIN_NORMAL_Z {
-        return None; // too steep / a wall, not drivable ground
+    // The ground probe follows the car's up axis so a car can drive up a continuous curve from
+    // flat ground onto a vertical wall: each tick probes along -car.up() instead of world -Z.
+    // Model parameter: probe geometry (GROUND_PROBE_UP / GROUND_SNAP_DOWN) is unchanged.
+    let up_prev = car.up().normalize_or_zero();
+    let up_prev = if up_prev == Vec3::ZERO {
+        Vec3::Z
+    } else {
+        up_prev
+    };
+    let origin = car.pos + up_prev * GROUND_PROBE_UP;
+    let dir = -up_prev;
+    let max = GROUND_PROBE_UP + GROUND_SNAP_DOWN;
+    let hit = world.raycast(origin, dir, max)?;
+    // Drivable when the surface is roughly aligned with the car's current up (continuous curve)
+    // OR it is not a ceiling / deep overhang (so a car already on a vertical wall keeps contact).
+    let drivable = hit.normal.dot(up_prev) > 0.5 || hit.normal.z > -0.2;
+    if !drivable {
+        return None;
     }
     Some((hit.distance - GROUND_PROBE_UP, hit.normal))
 }
@@ -652,7 +675,7 @@ fn air_step(
         if len > 0.0 {
             let origin = Vec3::new(car.pos.x, car.pos.y, top);
             if let Some(hit) = world.raycast(origin, Vec3::NEG_Z, len) {
-                if hit.normal.z >= GROUND_MIN_NORMAL_Z {
+                if hit.normal.z > -0.2 {
                     car.pos = hit.point;
                     let n = hit.normal;
                     let vn = car.vel.dot(n);
@@ -779,4 +802,67 @@ pub fn step_ball_with(
     if ws > b.max_ang_speed {
         ball.ang_vel *= b.max_ang_speed / ws;
     }
+}
+
+/// RL-style wall entry helper (model behaviour, not a RocketSim constant): when a car driving on
+/// the ground reaches a wall with enough speed, hand it onto the wall so it can ride up instead of
+/// stopping. Returns `true` when the car stuck to the wall.
+///
+/// The plugin calls this on hull wall hits (passing the wall's outward normal). It is a no-op (and
+/// returns `false`) when the surface is a ceiling (`wall_normal.z <= -0.2`), the car is not on the
+/// ground, it is already on that wall, or its approach speed is below [`crate::consts::WALL_STICK_MIN_SPEED`].
+pub fn try_stick_to_wall(car: &mut CarState, wall_normal: Vec3, cfg: &MechanicsConfig) -> bool {
+    let n = wall_normal.normalize_or_zero();
+    if n == Vec3::ZERO {
+        return false;
+    }
+    // Not a ceiling.
+    if n.z <= -0.2 {
+        return false;
+    }
+    // Must be on the ground (flat or another wall).
+    if !car.is_on_ground {
+        return false;
+    }
+    // Do not double-fire when already on this wall.
+    if car.up().dot(n) > 0.95 {
+        return false;
+    }
+    // Approach speed into the wall.
+    let approach = -car.vel.dot(n);
+    if approach < WALL_STICK_MIN_SPEED {
+        return false;
+    }
+
+    // Tangent velocity in the wall plane.
+    let v_tan = car.vel - n * car.vel.dot(n);
+    let tangent_speed = v_tan.length();
+
+    // Wall's up-tangent: the tangent in the wall plane pointing as close to world up as possible.
+    let up_tangent = (Vec3::Z - n * Vec3::Z.dot(n)).normalize_or_zero();
+    let up_tangent = if up_tangent == Vec3::ZERO {
+        // Degenerate (ceiling) — already excluded, but fall back safely.
+        if n.z.abs() < 0.99 { Vec3::Z } else { Vec3::X }
+    } else {
+        up_tangent
+    };
+
+    // Decide the new forward direction: keep the tangent velocity if it is substantial and not
+    // mostly sideways (head-on hit); otherwise face up the wall.
+    let mostly_sideways = tangent_speed > 1e-3
+        && (v_tan / tangent_speed).dot(up_tangent).abs() < 0.5;
+    let (tangent_dir, speed) = if tangent_speed < 100.0 || mostly_sideways {
+        (up_tangent, car.vel.length())
+    } else {
+        (v_tan / tangent_speed, tangent_speed)
+    };
+
+    let speed = speed.clamp(0.0, cfg.car_max_speed);
+    car.vel = tangent_dir * speed;
+    // Remove any residual normal component.
+    car.vel -= n * car.vel.dot(n);
+
+    car.rot = basis_quat(tangent_dir, n);
+    car.is_on_ground = true;
+    true
 }

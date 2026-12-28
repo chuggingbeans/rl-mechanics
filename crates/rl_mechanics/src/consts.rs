@@ -336,3 +336,11 @@ pub const BALL_CAR_EXTRA_IMPULSE_FACTOR_CURVE: &[(f32, f32)] = &[
 /// Bullet box-shape collision margin added to every car hitbox extent in RocketSim (`Car.cpp:210`
 /// `btBoxShape`). The real Rocket League hitbox is `HITBOX_SIZES - 2 * margin` per axis.
 pub const CAR_HITBOX_BULLET_MARGIN: f32 = 2.5;
+
+// =====================================================================================================================
+// Task 7 — wall / steep-surface driving (model parameters, not RocketSim constants)
+// =====================================================================================================================
+
+/// Model parameter: minimum approach speed (uu/s) into a wall for `try_stick_to_wall` to hand the
+/// car onto the wall so it can ride up. RL lets a car climb a wall above this impact speed.
+pub const WALL_STICK_MIN_SPEED: f32 = 550.0;

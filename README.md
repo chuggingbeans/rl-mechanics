@@ -17,7 +17,7 @@ no Rocket League assets, no RNG, deterministic fixed timestep**.
 ## Quick start
 
 ```bash
-cargo test -p rl_mechanics                      # 52 tests + 2 doctests: RocketSim fixtures, hitboxes/car-ball, worlds, terrain, units, Simulation
+cargo test -p rl_mechanics                      # 61 tests + 2 doctests: RocketSim fixtures, hitboxes/car-ball, worlds, terrain, units, Simulation, wall driving, SoccarArena
 cargo run --example boost_2s -p rl_mechanics    # car holds boost on the ground for 2 s
 ```
 
@@ -35,6 +35,7 @@ crates/rl_mechanics/                 pure Rust core (only dependency: glam math)
   src/config.rs                      MechanicsConfig / BoostConfig / HandlingConfig / AirConfig / BallConfig / Units
   src/state.rs                       CarState, BallState, BoostState, ArenaState, CarControls, BoostPad
   src/sim.rs                         step_car(_with), step_ball(_with), step_boost
+  src/arena.rs                       SoccarArena: self-contained RL soccar arena collision world + boost pads
   src/collision.rs                   CollisionWorld trait, RayHit, SphereHit, FlatFloor, Plane, PlaneWorld
   src/simulation.rs                  Simulation<W> facade (config + world + car + ball + arena, step / step_n)
   src/units.rs                       Units: metres-per-uu scale + +Y-up / +Z-up engine frame helpers
@@ -44,7 +45,8 @@ crates/rl_mechanics/                 pure Rust core (only dependency: glam math)
   tests/car_ground_reference.rs      throttle, boost, coast, brake, reverse, steering, handbrake vs RocketSim
   tests/air_reference.rs             jump, double jump, forward/back/side dodges, pitch/yaw/roll, air throttle vs RocketSim
   tests/ball_reference.rs            drop bounces, roll-out, arcs, spin-curved bounces, speed/spin clamps vs RocketSim
-  tests/world_reference.rs           FlatFloor/PlaneWorld, wall & ceiling bounces, raised floor, ledge, Units, Simulation
+  tests/world_reference.rs           FlatFloor/PlaneWorld, wall & ceiling bounces, raised floor, ledge, Units, Simulation, slopes
+  tests/task7_smoke.rs               wall driving, curved ramp, try_stick_to_wall, SoccarArena pads/bounces
   tests/hitbox_reference.rs          Octane/Dominus hitbox values, box contact geometry, car-ball impulse + curve
   tests/fixtures/task2_octane.csv    RocketSim v2.2.1 ground reference trajectories (Octane, flat floor, 120 Hz)
   tests/fixtures/task3_octane.csv    RocketSim v2.2.1 jump/dodge/aerial reference trajectories
@@ -152,6 +154,16 @@ end-of-tick clamps `|vel| <= 6000 uu/s`, `|w| <= 6 rad/s`.
   `normalize(rel_pos * (1, 1, 0.35))` pulled 65 % toward the car's forward axis, factor curve
   `0.65` (0..500) → `0.55` (2300) → `0.30` (4600), at most once per two ticks, applied after the
   contact impulse like RocketSim's velocity cache; ball speed clamped to 6000 uu/s.
+
+**Task 7 — wall / steep-surface driving & `SoccarArena`** (`src/sim.rs`, `src/arena.rs`,
+`src/consts.rs`):
+* Ground probe follows the car's up axis (`-car.up()`), so a car can drive up a continuous curve
+  from flat ground onto a vertical wall; drivability accepts `normal·up_prev > 0.5` or `normal.z > -0.2`.
+* Air landings accept any surface with `normal.z > -0.2` (steep ramps), flat-floor landings unchanged.
+* `try_stick_to_wall(car, wall_normal, cfg)` (re-exported) hands a fast car onto a wall: keeps speed,
+  faces up the wall, grounds it (model const `WALL_STICK_MIN_SPEED = 550` uu/s, a model parameter).
+* `SoccarArena` implements `CollisionWorld` against the standard soccar arena (10240 × 8192 uu,
+  ceiling 2044, goal openings 1786 × 642.775, depth 880) plus 6 big + 28 small boost pads.
 
 **Still placeholders / later tasks:** the car ground model lands the car origin (3D chassis/wheel
 box vs world contacts, e.g. hitbox corner sweeps against a host `CollisionWorld`, is left to the

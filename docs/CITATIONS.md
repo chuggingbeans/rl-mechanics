@@ -227,6 +227,28 @@ case and the car–ball impulse + curve + cooldown. It is not yet compared again
 car–ball fixture (RocketSim's result also depends on Bullet's contact solver and the car's full
 rigid body).
 
+## Task 7 — wall / steep-surface driving and `SoccarArena`
+
+### Wall driving (`src/sim.rs`, `src/consts.rs`) — model parameters, not RL constants
+
+| Rust item | Value | Notes |
+|---|---|---|
+| `WALL_STICK_MIN_SPEED` | `550.0` uu/s | model parameter: minimum approach speed into a wall for `try_stick_to_wall` to hand the car onto the wall |
+| ground probe axis | `-car.up()` | follows the car's up axis; flat ground (up = +Z) is identical to the previous world -Z probe |
+| ground probe drivability | `normal·up_prev > 0.5` OR `normal.z > -0.2` | continuous-curve follow + already-on-wall / slight overhang contact; flat ceiling only via continuous transition |
+| air landing acceptance | `normal.z > -0.2` | was `normal.z >= 0.5`; steep ramps now landable |
+| `try_stick_to_wall` | — | model behaviour: project velocity onto wall plane, use wall up-tangent `normalize(Z - n (Z·n))` for head-on/sideways hits, ground the car, remove normal velocity, clamp to `CAR_MAX_SPEED` |
+
+`GROUND_PROBE_UP` (30), `GROUND_SNAP_DOWN` (25), `LANDING_SKIN_UP` (8) remain model parameters (terrain),
+unchanged from Task 5.
+
+### `SoccarArena` (`src/arena.rs`) — dimensions
+
+Standard soccar arena (model parameters; cite RocketSim/RL arena data where available):
+field 10240 × 8192 uu (X ∈ [-5120, 5120], Y ∈ [-4096, 4096]), ceiling 2044 uu; goal opening
+1786 × 642.775 uu; goal depth 880 uu (back wall at |X| = 6000). Rectangular box (no curved corners)
+in this version. Boost pads: 6 big (100) + 28 small (12), symmetric about field centre, on the floor.
+
 ## Explicit placeholders (not yet a RocketSim port)
 
 | Rust function | State | Planned task |

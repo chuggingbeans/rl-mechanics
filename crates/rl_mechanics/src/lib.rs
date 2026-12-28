@@ -39,6 +39,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod arena;
 pub mod collision;
 pub mod config;
 pub mod consts;
@@ -48,10 +49,12 @@ pub mod simulation;
 pub mod state;
 pub mod units;
 
+pub use arena::SoccarArena;
 pub use collision::{CollisionWorld, FlatFloor, Plane, PlaneWorld, RayHit, SphereHit};
 pub use config::{AirConfig, BallConfig, BoostConfig, HandlingConfig, MechanicsConfig};
 pub use hitbox::{collide_car_ball, BallHitResult, BallHitTracker, BoxContact, CarHitbox};
-pub use sim::{curve, step_ball, step_ball_with, step_boost, step_car, step_car_with};
+pub use sim::{curve, step_ball, step_ball_with, step_boost, step_car, step_car_with, try_stick_to_wall};
+pub use consts::WALL_STICK_MIN_SPEED;
 pub use simulation::Simulation;
 pub use state::{ArenaState, BallState, BoostPad, BoostPadKind, BoostState, CarControls, CarState};
 pub use units::Units;
