@@ -130,12 +130,38 @@ the CSV is the contract the tests assert against (tolerances in `tests/car_groun
 comparisons stop before the real car's 3D hitbox touches the floor (nose/tail/wheels); box-vs-floor
 collision response is out of scope until Task 5's `CollisionWorld`.
 
+## Task 4 constants (`crates/rl_mechanics/src/consts.rs` + `BallConfig`)
+
+| Rust constant | Value | Upstream citation (`RocketSim/src/...`) |
+|---|---|---|
+| `BALL_MASS_BT` | `30` (`CAR_MASS_BT / 6`) | `RLConst.h:29` |
+| `BALL_REST_Z` | `93.15` | `RLConst.h:43` (fixture offset; our floor rest = radius) |
+| `BALL_COLLISION_RADIUS_SOCCAR` | `91.25` | `RLConst.h:117`, `Sim/MutatorConfig/MutatorConfig.cpp:10-21` |
+| `BALL_MAX_ANG_SPEED` | `6.0` | `RLConst.h:44`, `Ball.cpp:135-136` |
+| `BALL_DRAG` | `0.03` | `RLConst.h:45`, `Ball.cpp:96` (`m_linearDamping`) |
+| `BALL_FRICTION` | `0.35` | `RLConst.h:46`, `Ball.cpp:97` |
+| `BALL_RESTITUTION` | `0.6` | `RLConst.h:47`, `Ball.cpp:98` |
+| `BALL_MAX_SPEED` (Task 1) | `6000` | `RLConst.h:54`, `Ball.cpp:130-131` |
+| `BallConfig::restitution_min_speed` | `20` uu/s | calibrated: resting-contact bounce cutoff (Bullet contact solver behaves like this) |
+
+### Task 4 logic
+
+| Rust (`src/sim.rs`) | Upstream | Mirrored |
+|---|---|---|
+| `step_ball` gravity + damping | `RLConst.h:12,45`, `Ball.cpp:96`, Bullet `btRigidBody::applyDamping` | `v += g dt`; `v *= (1 - drag)^dt`; angular damping 0 (`btRigidBody.h:150`) |
+| `step_ball` floor contact | `Ball.cpp:97-98` + Bullet contact solver (`btSequentialImpulseConstraintSolver`, sphere?mesh) | normal restitution `0.6`, Coulomb friction `0.35` on contact slip `v + ? ? (-r n)`, solid-sphere inertia `2/5 m r?`; plain plane instead of Bullet's triangle mesh + margins |
+| `step_ball` clamps | `Ball.cpp:126-138` | `|vel| ? ballMaxSpeed`, `|?| ? 6` |
+
+`crates/rl_mechanics/tests/fixtures/task4_ball.csv` ? 7 scenarios recorded from RocketSim v2.2.1
+(no cars, flat floor, 120 Hz): `drop`, `throw`, `throw_arc`, `throw_spin_back`, `throw_spin_top`,
+`max_speed`, `bounce_spin`.
+
 ## Explicit placeholders (not yet a RocketSim port)
 
 | Rust function | State | Planned task |
 |---|---|---|
 | `step_car` ground/floor contact | flat floor `z = 0` for the car origin; no 3D hitbox vs floor/walls, no wheel suspension; no auto-flip/auto-roll | Task 5 (`CollisionWorld`) |
-| `step_ball` | gravity + semi-implicit Euler only | Task 4 (drag, bounce, restitution, spin) |
+| car?ball / ball?wall hits | not modelled yet (ball bounces on the flat floor only; no ball-vs-car impulses or arena meshes) | Task 5/6 (`CollisionWorld`, Skate 3 plugin sweeps) |
 
 ## Reference values (boost tests)
 

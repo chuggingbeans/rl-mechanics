@@ -171,6 +171,37 @@ impl Default for AirConfig {
     }
 }
 
+/// Ball physics knobs (Task 4). Defaults are the stock soccar values cited in `consts.rs`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BallConfig {
+    /// Collision radius, uu (`BALL_COLLISION_RADIUS_SOCCAR` = 91.25, `RLConst.h:117`).
+    pub radius: f32,
+    /// Bullet linear damping (`BALL_DRAG` = 0.03, `RLConst.h:45`, `Ball.cpp:96`).
+    pub drag: f32,
+    /// Floor/wall friction coefficient (`BALL_FRICTION` = 0.35, `RLConst.h:46`).
+    pub friction: f32,
+    /// Bounce restitution (`BALL_RESTITUTION` = 0.6, `RLConst.h:47`).
+    pub restitution: f32,
+    /// Maximum angular speed, rad/s (`BALL_MAX_ANG_SPEED` = 6, `RLConst.h:44`).
+    pub max_ang_speed: f32,
+    /// Approach speed (uu/s) below which floor contacts no longer bounce (resting contact).
+    /// Calibration: prevents micro-bounces on resting contacts, like Bullet's contact solver.
+    pub restitution_min_speed: f32,
+}
+
+impl Default for BallConfig {
+    fn default() -> Self {
+        Self {
+            radius: BALL_COLLISION_RADIUS_SOCCAR,
+            drag: BALL_DRAG,
+            friction: BALL_FRICTION,
+            restitution: BALL_RESTITUTION,
+            max_ang_speed: BALL_MAX_ANG_SPEED,
+            restitution_min_speed: 20.0,
+        }
+    }
+}
+
 /// All mechanics knobs in one place. Start from `MechanicsConfig::default()` (stock Rocket League
 /// values) and override what you need; no code changes are required to retune the feel.
 #[derive(Debug, Clone, PartialEq)]
@@ -191,6 +222,8 @@ pub struct MechanicsConfig {
     pub handling: HandlingConfig,
     /// Jump / dodge / aerial control knobs.
     pub air: AirConfig,
+    /// Ball physics knobs.
+    pub ball: BallConfig,
 }
 
 impl Default for MechanicsConfig {
@@ -204,6 +237,7 @@ impl Default for MechanicsConfig {
             boost: BoostConfig::default(),
             handling: HandlingConfig::default(),
             air: AirConfig::default(),
+            ball: BallConfig::default(),
         }
     }
 }

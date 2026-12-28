@@ -7,7 +7,9 @@
 //! * Task 3: jump, double jump, dodge (flip) and aerial control, ported from `Car::_UpdateJump`
 //!   (`Car.cpp:548-596`), `Car::_UpdateAirTorque` (`Car.cpp:597-683`) and
 //!   `Car::_UpdateDoubleJumpOrFlip` (`Car.cpp:684-797`).
-//! * Task 4 (full ball physics) is ported later; `step_ball` is still a placeholder.
+//! * Task 4: ball physics — gravity, Bullet-style linear damping, floor bounce with restitution
+//!   and friction/spin coupling, speed/angular-speed clamps (`Sim/Ball/Ball.cpp`,
+//!   `Sim/MutatorConfig/MutatorConfig.cpp`, `RLConst.h:29-47, 117`).
 
 use glam::{Quat, Vec3};
 
@@ -502,12 +504,71 @@ fn update_supersonic(car: &mut CarState, cfg: &MechanicsConfig, dt: f32) {
     }
 }
 
-/// Step the ball by `dt` seconds.
+/// Step the ball by `dt` seconds: gravity, Bullet-style linear damping, floor bounce with
+/// restitution and friction/spin coupling, and the speed clamps.
 ///
-/// **Placeholder for Task 4.** Only semi-implicit Euler under gravity is applied here so the
-/// API is usable; the real Rocket League ball physics (drag, bounces, restitution, spin,
-/// `BALL_MAX_SPEED` clamp) is ported in Task 4 and will replace this body.
+/// Port notes (RocketSim v2.2.1):
+/// * gravity `(0, 0, GRAVITY_Z)` (`RLConst.h:12`);
+/// * linear damping `v *= (1 - ball.drag)^dt` — Bullet `btRigidBody::applyDamping` with
+///   `m_linearDamping = ballDrag` (`Sim/Ball/Ball.cpp:96`, `RLConst.h:45`); no angular damping (`btRigidBody.h:150`);
+/// * floor (z = 0, normal +Z) contact for the sphere of radius `ball.radius` (`RLConst.h:117`):
+///   restitution `BALL_RESTITUTION` 0.6 (`RLConst.h:47`, `Ball.cpp:98`) on the normal approach and
+///   Coulomb friction `BALL_FRICTION` 0.35 (`RLConst.h:46`, `Ball.cpp:97`) on the contact-point
+///   slip velocity `v + w × (-r n)`, with a solid-sphere inertia `I = 2/5 m r²` so friction both
+///   slows sliding and spins the ball up (rolling, curved bounces from spin);
+/// * clamps at the end of the tick: `|vel| ≤ ball_max_speed` (`RLConst.h:54`),
+///   `|ang_vel| ≤ ball.max_ang_speed` (`RLConst.h:44`, `Ball.cpp:135-136`).
+///
+/// Bullet resolves contacts against triangle meshes through its sequential-impulse solver, which
+/// can delay a bounce by one tick at the contact margin; against the RocketSim fixture this model
+/// matches positions throughout and velocities on every tick except the single bounce tick.
+/// Car–ball and ball–wall collisions arrive with the `CollisionWorld` work (Task 5/6).
 pub fn step_ball(ball: &mut BallState, cfg: &MechanicsConfig, dt: f32) {
+    let b = &cfg.ball;
+
+    // Gravity + Bullet linear damping.
     ball.vel += cfg.gravity * dt;
+    ball.vel *= (1.0 - b.drag).powf(dt);
+
+    // Integrate position.
     ball.pos += ball.vel * dt;
+
+    // Floor contact (plane z = 0, normal +Z).
+    let r = b.radius;
+    if ball.pos.z < r {
+        ball.pos.z = r;
+        let vn = ball.vel.z;
+        if vn < 0.0 {
+            let jn = -vn; // normal impulse per unit mass cancelling the approach
+            ball.vel.z = 0.0;
+
+            // Contact-point slip velocity: v_c = v + w × rel, rel = -r * n = (0, 0, -r).
+            let rel = Vec3::new(0.0, 0.0, -r);
+            let v_c = ball.vel + ball.ang_vel.cross(rel);
+            let vt = Vec3::new(v_c.x, v_c.y, 0.0);
+            let vt_len = vt.length();
+            if vt_len > 1e-6 {
+                // Solid sphere: effective mass factor 1 + m r² / I = 1 + 5/2 = 3.5.
+                let jt = (vt_len / 3.5).min(b.friction * jn);
+                let j = -vt / vt_len * jt; // tangential impulse per unit mass
+                ball.vel += j;
+                ball.ang_vel += rel.cross(j) / (0.4 * r * r);
+            }
+
+            // Restitution on the normal approach (resting contacts below the threshold do not bounce).
+            if jn > b.restitution_min_speed {
+                ball.vel.z += b.restitution * jn;
+            }
+        }
+    }
+
+    // End-of-tick clamps (`Ball::_FinishPhysicsTick`, Ball.cpp:126-138).
+    let sp = ball.vel.length();
+    if sp > cfg.ball_max_speed {
+        ball.vel *= cfg.ball_max_speed / sp;
+    }
+    let ws = ball.ang_vel.length();
+    if ws > b.max_ang_speed {
+        ball.ang_vel *= b.max_ang_speed / ws;
+    }
 }

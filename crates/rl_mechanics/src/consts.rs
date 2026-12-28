@@ -256,3 +256,37 @@ pub const CAR_AIR_CONTROL_TORQUE: [f32; 3] = [130.0, 95.0, 400.0];
 /// Air-control damping vector (pitch, yaw, roll) in the same units as `CAR_AIR_CONTROL_TORQUE`.
 /// Source: `RocketSim/src/RLConst.h:151` (`CAR_AIR_CONTROL_DAMPING = Vec(30, 20, 50)`), used at `Car.cpp:667-672`.
 pub const CAR_AIR_CONTROL_DAMPING: [f32; 3] = [30.0, 20.0, 50.0];
+
+// =====================================================================================================================
+// Task 4 — ball physics (RocketSim v2.2.1, `Sim/Ball/Ball.cpp`, `Sim/MutatorConfig/MutatorConfig.cpp`)
+// =====================================================================================================================
+
+/// Ball mass in Bullet units (`CAR_MASS_BT / 6` = 30).
+/// Source: `RocketSim/src/RLConst.h:29` (`BALL_MASS_BT = CAR_MASS_BT / 6.f`).
+pub const BALL_MASS_BT: f32 = CAR_MASS_BT / 6.0;
+
+/// Ball rest height in RocketSim (radius + Bullet collision margin).
+/// Source: `RocketSim/src/RLConst.h:43` (`BALL_REST_Z = 93.15f`).
+pub const BALL_REST_Z: f32 = 93.15;
+
+/// Ball collision radius, uu (soccar sphere). Our floor rest height is simply this radius.
+/// Source: `RocketSim/src/RLConst.h:117` (`BALL_COLLISION_RADIUS_SOCCAR = 91.25f`), default in
+/// `Sim/MutatorConfig/MutatorConfig.cpp:10-21`.
+pub const BALL_COLLISION_RADIUS_SOCCAR: f32 = 91.25;
+
+/// Ball can never exceed this angular speed, rad/s.
+/// Source: `RocketSim/src/RLConst.h:44` (`BALL_MAX_ANG_SPEED = 6.f`), clamped in `Ball.cpp:135-136`.
+pub const BALL_MAX_ANG_SPEED: f32 = 6.0;
+
+/// Bullet linear damping of the ball ("net-velocity drag multiplier").
+/// Source: `RocketSim/src/RLConst.h:45` (`BALL_DRAG = 0.03f`), applied as `m_linearDamping` in
+/// `Ball.cpp:96` (Bullet `btRigidBody::applyDamping`: `v *= (1 - drag)^dt`).
+pub const BALL_DRAG: f32 = 0.03;
+
+/// Ball vs world friction coefficient.
+/// Source: `RocketSim/src/RLConst.h:46` (`BALL_FRICTION = 0.35f`), set at `Ball.cpp:97`.
+pub const BALL_FRICTION: f32 = 0.35;
+
+/// Ball vs world restitution ("bounce factor").
+/// Source: `RocketSim/src/RLConst.h:47` (`BALL_RESTITUTION = 0.6f`), set at `Ball.cpp:98`.
+pub const BALL_RESTITUTION: f32 = 0.6;
