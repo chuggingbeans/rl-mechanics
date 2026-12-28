@@ -107,7 +107,7 @@ the CSV is the contract the tests assert against (tolerances in `tests/car_groun
 | `FLIP_TORQUE_X` / `FLIP_TORQUE_Y` | `260` / `224` | `RLConst.h:110` / `:111`, `Car.cpp:628-630` |
 | `FLIP_FORWARD/SIDE/BACKWARD_IMPULSE_MAX_SPEED_SCALE` | `1.0` / `1.9` / `2.5` | `RLConst.h:112` / `:113` / `:114`, `Car.cpp:739-741` |
 | `FLIP_BACKWARD_IMPULSE_SCALE_X` | `16/15` | `RLConst.h:115`, `Car.cpp:744` |
-| `CAR_TORQUE_SCALE` | `2?/65536?1000` | `RLConst.h:124`, `Car.cpp:660, 673` |
+| `CAR_TORQUE_SCALE` | `2*pi/65536*1000` | `RLConst.h:124`, `Car.cpp:660, 673` |
 | `CAR_AIR_CONTROL_TORQUE` | `[130, 95, 400]` | `RLConst.h:150`, `Car.cpp:658-660` |
 | `CAR_AIR_CONTROL_DAMPING` | `[30, 20, 50]` | `RLConst.h:151`, `Car.cpp:667-672` |
 
@@ -119,16 +119,17 @@ the CSV is the contract the tests assert against (tolerances in `tests/car_groun
 | `air_step` jump force | `Car.cpp:573-595` | min-time / button-held continuation, 0.62 pre-min scale, `jump_time` counter |
 | `air_step` dodge/double jump | `Car.cpp:684-797` | air-time bookkeeping, 1.25 s window, dodge deadzone, dodge impulse scaling, `flipRelTorque`, double-jump impulse, flip z-damp, flip timers |
 | `air_step` angular phase | `Car.cpp:597-683` | flip torque, flip-cancel pitch scaling, air-control torque/damping, pitch lock after flip |
-| `air_step` integration | `Car.cpp:188-203` + Bullet `btRigidBody::integrateVelocities` | torque applied before orientation integration; `|ang_vel| ? 5.5`, `|vel| ? 2300` clamped at end of tick |
+| `air_step` integration | `Car.cpp:188-203` + Bullet `btRigidBody::integrateVelocities` | torque applied before orientation integration; `|ang_vel| <= 5.5`, `|vel| <= 2300` clamped at end of tick |
 | `air_step` air forces | `Car.cpp:679-681`, `Car.cpp:529-533`, gravity | air throttle, air boost, gravity |
 
 ### Task 3 fixture
 
-`crates/rl_mechanics/tests/fixtures/task3_octane.csv` ? 11 scenarios recorded from RocketSim v2.2.1
+`crates/rl_mechanics/tests/fixtures/task3_octane.csv` - 11 scenarios recorded from RocketSim v2.2.1
 (Octane, flat floor, 120 Hz): `jump_tap`, `jump_hold`, `double_jump`, `dodge_forward`, `dodge_back`,
 `dodge_yaw_pos`, `dodge_yaw_neg`, `air_pitch`, `air_yaw`, `air_roll`, `air_throttle`. Dodge
 comparisons stop before the real car's 3D hitbox touches the floor (nose/tail/wheels); box-vs-floor
-collision response is out of scope until Task 5's `CollisionWorld`.
+collision response is still not modelled (Task 5's `CollisionWorld` lands the car at its origin,
+not at the body box).
 
 ## Task 4 constants (`crates/rl_mechanics/src/consts.rs` + `BallConfig`)
 
@@ -149,19 +150,38 @@ collision response is out of scope until Task 5's `CollisionWorld`.
 | Rust (`src/sim.rs`) | Upstream | Mirrored |
 |---|---|---|
 | `step_ball` gravity + damping | `RLConst.h:12,45`, `Ball.cpp:96`, Bullet `btRigidBody::applyDamping` | `v += g dt`; `v *= (1 - drag)^dt`; angular damping 0 (`btRigidBody.h:150`) |
-| `step_ball` floor contact | `Ball.cpp:97-98` + Bullet contact solver (`btSequentialImpulseConstraintSolver`, sphere?mesh) | normal restitution `0.6`, Coulomb friction `0.35` on contact slip `v + ? ? (-r n)`, solid-sphere inertia `2/5 m r?`; plain plane instead of Bullet's triangle mesh + margins |
-| `step_ball` clamps | `Ball.cpp:126-138` | `|vel| ? ballMaxSpeed`, `|?| ? 6` |
+| `step_ball` floor contact | `Ball.cpp:97-98` + Bullet contact solver (`btSequentialImpulseConstraintSolver`, sphere-mesh) | normal restitution `0.6`, Coulomb friction `0.35` on contact slip `v + w x (-r n)`, solid-sphere inertia `2/5 m r^2`; plain plane instead of Bullet's triangle mesh + margins |
+| `step_ball` clamps | `Ball.cpp:126-138` | `|vel| <= ballMaxSpeed`, `|w| <= 6` |
 
-`crates/rl_mechanics/tests/fixtures/task4_ball.csv` ? 7 scenarios recorded from RocketSim v2.2.1
+`crates/rl_mechanics/tests/fixtures/task4_ball.csv` - 7 scenarios recorded from RocketSim v2.2.1
 (no cars, flat floor, 120 Hz): `drop`, `throw`, `throw_arc`, `throw_spin_back`, `throw_spin_top`,
 `max_speed`, `bounce_spin`.
+
+## Task 5 — units, world queries and facade (design layer, no new RL constants)
+
+| Rust item | Upstream / design source | Notes |
+|---|---|---|
+| `Units::STOCK` (`meters_per_uu = 0.01`) | Rocket League scale: `BulletLink.h:15` (`UU_TO_BT = 1/50`) and `:12` (`BT_TO_UU = 50`) | 1 uu = 1 cm stock; presentation-only, never touches simulation math |
+| `Units::pos_to_engine_yup` / `pos_from_engine_yup` | engine frame mapping | core `(x, y, z)` uu -> engine `(x, z, y) * meters_per_uu` (+Y up: Unity/Godot); quaternion conjugation by the swap reflection: `q' = (-x, -z, -y, w)`, so `S(q v) = q' S(v)` |
+| `Units::pos_to_engine_zup` / `pos_from_engine_zup` | engine frame mapping | same axes, metres (+Z up: Unreal) |
+| `CollisionWorld::raycast`, `CollisionWorld::sweep_sphere` | abstraction over RocketSim's Bullet world (`btCollisionWorld` ray tests, `btSphereShape` sweeps) | host engine answers in core uu / +Z-up coords; `FlatFloor` and `PlaneWorld` are analytic reference implementations (`src/collision.rs`) |
+| `step_car_with` ground probe + landing | RocketSim drives on 4 Bullet wheel raycasts + suspension (`Car.cpp:352-498` `_UpdateWheels`, `Sim/btVehicleRL/btVehicleRL.cpp:306-380`) | simplified to one downward ray under the car origin: probe up 2 uu / snap down 4 uu (`PROBE_UP`, `SNAP_DOWN` in `sim.rs`; model parameters, not RL constants); floor accepted when `normal.z >= 0.5`; landing ray from the previous position (`drop + 1`); car lands at its origin, no box/wheel contacts |
+| `step_ball_with` sphere sweep bounce | Bullet sphere-mesh contact (`Ball.cpp:90-115` + sequential-impulse solver) | sweep finds the first contact the sphere moves into; bounce applies the Task 4 restitution/friction/spin math against the hit normal; resting contact (`fraction == 0`) keeps tangential travel and pushes out; same `restitution_min_speed` cutoff; `FlatFloor` is the default (`step_ball`) |
+| `Simulation<W>::step` | `Arena::Step` (`Sim/Arena/Arena.cpp:689`) | one fixed tick: car then ball, deterministic, no RNG |
+
+`crates/rl_mechanics/tests/world_reference.rs` covers: `FlatFloor` vs `PlaneWorld::floor(0)`
+equivalence and raw query equivalence, plane queries, wall bounce (restitution + friction spin),
+ceiling bounce, raised floor drive + jump + landing, ball on a raised floor, ledge fall via a
+custom host `CollisionWorld`, `Units` conversions and rotation consistency, `Simulation` facade
+and config overrides.
 
 ## Explicit placeholders (not yet a RocketSim port)
 
 | Rust function | State | Planned task |
 |---|---|---|
-| `step_car` ground/floor contact | flat floor `z = 0` for the car origin; no 3D hitbox vs floor/walls, no wheel suspension; no auto-flip/auto-roll | Task 5 (`CollisionWorld`) |
-| car?ball / ball?wall hits | not modelled yet (ball bounces on the flat floor only; no ball-vs-car impulses or arena meshes) | Task 5/6 (`CollisionWorld`, Skate 3 plugin sweeps) |
+| `step_car` ground/floor contact | plane/ray probe at the car origin via `CollisionWorld` (floor, raised floors, ledges); no 3D chassis/wheel box vs world, no wheel suspension, no auto-flip/auto-roll, no slope alignment | Task 6 adapter / later |
+| ball vs walls/ceilings/floors | sphere sweep against the `CollisionWorld` normal (floor by default, any plane/mesh the host returns) | done (Task 5) |
+| car-ball hits | not modelled yet (no ball-vs-car impulses; the adapter must resolve them once both bodies share a world) | Task 6 (Skate 3 plugin) |
 
 ## Reference values (boost tests)
 

@@ -57,6 +57,9 @@ Y = enter/exit car, D-pad = spawn car / spawn ball / reset ball.
 ## Adapter boundary
 
 * `crates/rl_mechanics` — pure Rust core (this repo), no Skate 3 or engine types.
+* `crates/rl_mechanics` provides the adapter surface (Task 5): `Units` for the metres / +Y-up
+  frame conversion, `CollisionWorld` implemented over `host->sweep` (sphere sweep for the ball
+  and, where usable, rays for the car ground probe), and `Simulation<W>` as the tick loop.
 * `crates/rl_mechanics_skate3` (Task 6) — C ABI (`cdylib`) around the core: flat C structs for
   inputs/state, world-sweep callback (implemented over `host->sweep`), unit conversion, tick
   accumulator. A thin `plugin.dll` implementing `s3_plugin_api` v1 links/calls it.

@@ -3,6 +3,7 @@
 use glam::Vec3;
 
 use crate::consts::*;
+use crate::units::Units;
 
 /// Boost tuning knobs. Defaults mirror RocketSim's `MutatorConfig`
 /// (`RocketSim/src/Sim/MutatorConfig/MutatorConfig.h:42-52`).
@@ -224,6 +225,9 @@ pub struct MechanicsConfig {
     pub air: AirConfig,
     /// Ball physics knobs.
     pub ball: BallConfig,
+    /// Real-world scale & frame conversion for engines (presentation only: never changes the
+    /// simulation math).
+    pub units: Units,
 }
 
 impl Default for MechanicsConfig {
@@ -238,6 +242,7 @@ impl Default for MechanicsConfig {
             handling: HandlingConfig::default(),
             air: AirConfig::default(),
             ball: BallConfig::default(),
+            units: Units::STOCK,
         }
     }
 }

@@ -2,9 +2,11 @@
 //!
 //! Conventions:
 //! * Positions/velocities are in Rocket League units (`uu`, 1 uu = 1 cm in the stock game) and
-//!   seconds; the unit-conversion layer arrives in Task 5.
+//!   seconds; engine-facing scale/frame conversion lives in [`crate::units::Units`] (Task 5).
 //! * Body/world frame: **+X forward, +Y toward the car's right-hand side (RocketSim's frame:
 //!   positive steer / yaw turn toward +Y), +Z up**. `CarState::forward()` is `rot * +X`.
+//! * Rest heights against the built-in flat floor at `z = 0`: a grounded car origin sits at
+//!   `z = 0` (wheel contact), a resting ball centre sits at `z = ball.radius` (91.25).
 
 use glam::{Quat, Vec3};
 

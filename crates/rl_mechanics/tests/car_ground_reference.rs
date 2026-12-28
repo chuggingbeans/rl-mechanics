@@ -88,7 +88,8 @@ fn controls_for(scenario: &str, tick_index: u32) -> CarControls {
 
 fn initial_car(scenario: &str) -> CarState {
     let mut car = CarState {
-        pos: Vec3::new(-3000.0, 3500.0, 17.0),
+        // Core convention (Task 5): the flat-floor rest height of the car origin is z = 0.
+        pos: Vec3::new(-3000.0, 3500.0, 0.0),
         is_on_ground: true,
         ..CarState::default()
     };

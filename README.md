@@ -5,16 +5,18 @@ boost, jump / double-jump / dodge, aerial control and ball physics — so it can
 engine (Unity, Unreal, Godot, custom) as a gameplay layer. Pure Rust core, **no engine dependencies,
 no Rocket League assets, no RNG, deterministic fixed timestep**.
 
-> **Status: Task 4 of 7 done.** Workspace, state/config/constants, boost, **ground car movement**
-> (throttle / brake / coast / steering / handbrake), **jump / double jump / dodge / aerial control**
-> and **ball physics + bounces** are in place and validated against RocketSim reference trajectories.
-> The unit/`CollisionWorld` layer (Task 5) and the Skate 3 CE plugin adapter (Task 6, see
-> [`docs/SKATE3_PLUGIN.md`](docs/SKATE3_PLUGIN.md)) come next.
+> **Status: Task 5 of 7 done.** Workspace, state/config/constants, boost, **ground car movement**
+> (throttle / brake / coast / steering / handbrake), **jump / double jump / dodge / aerial control**,
+> **ball physics + bounces**, the **unit-conversion layer** (`Units`), a host-agnostic
+> **`CollisionWorld`** abstraction (ground probes, landings, sphere sweeps) and a **`Simulation`**
+> facade are in place. Physics is validated against RocketSim reference trajectories; the world /
+> units layer has its own tests. The Skate 3 CE plugin adapter (Task 6, see
+> [`docs/SKATE3_PLUGIN.md`](docs/SKATE3_PLUGIN.md)) comes next.
 
 ## Quick start
 
 ```bash
-cargo test -p rl_mechanics                      # 32 tests: boost, ground, jumps/dodges/air, ball vs RocketSim
+cargo test -p rl_mechanics                      # 42 tests + 2 doctests: RocketSim fixtures, worlds, units, Simulation
 cargo run --example boost_2s -p rl_mechanics    # car holds boost on the ground for 2 s
 ```
 
@@ -29,14 +31,18 @@ final @ t = 2.000 s: boost = 33.3331 (reference 33.3333), forward speed = 2300.0
 ```
 crates/rl_mechanics/                 pure Rust core (only dependency: glam math)
   src/consts.rs                      every ported constant + curve, each citing RocketSim file:line
-  src/config.rs                      MechanicsConfig / BoostConfig / HandlingConfig (overridable)
+  src/config.rs                      MechanicsConfig / BoostConfig / HandlingConfig / AirConfig / BallConfig / Units
   src/state.rs                       CarState, BallState, BoostState, ArenaState, CarControls, BoostPad
-  src/sim.rs                         step_car, step_ball, step_boost
+  src/sim.rs                         step_car(_with), step_ball(_with), step_boost
+  src/collision.rs                   CollisionWorld trait, RayHit, SphereHit, FlatFloor, Plane, PlaneWorld
+  src/simulation.rs                  Simulation<W> facade (config + world + car + ball + arena, step / step_n)
+  src/units.rs                       Units: metres-per-uu scale + +Y-up / +Z-up engine frame helpers
   examples/boost_2s.rs               example binary
   tests/boost_reference.rs           boost accounting / thrust / latch / recharge tests
   tests/car_ground_reference.rs      throttle, boost, coast, brake, reverse, steering, handbrake vs RocketSim
   tests/air_reference.rs             jump, double jump, forward/back/side dodges, pitch/yaw/roll, air throttle vs RocketSim
   tests/ball_reference.rs            drop bounces, roll-out, arcs, spin-curved bounces, speed/spin clamps vs RocketSim
+  tests/world_reference.rs           FlatFloor/PlaneWorld, wall & ceiling bounces, raised floor, ledge, Units, Simulation
   tests/fixtures/task2_octane.csv    RocketSim v2.2.1 ground reference trajectories (Octane, flat floor, 120 Hz)
   tests/fixtures/task3_octane.csv    RocketSim v2.2.1 jump/dodge/aerial reference trajectories
   tests/fixtures/task4_ball.csv      RocketSim v2.2.1 ball reference trajectories
@@ -49,15 +55,26 @@ the core never knows about them.
 
 ## Conventions
 
-* **Units:** Rocket League unreal units (`uu`), 1 uu = 1 cm in the stock game; seconds for time.
-  The unit-conversion layer (`Units` trait / configurable metres-per-uu and tick rate) is Task 5.
-* **Axes:** world Z up; body frame **+X forward, +Y left, +Z up** (right-handed). Identity rotation =
-  upright facing world +X. `+steer` turns left (yaw increases, toward +Y) — same sense as RocketSim.
-* **Timestep:** fixed `dt = 1 / tick_rate`, default 120 Hz.
+* **Units:** the simulation runs in Rocket League unreal units (`uu`, stock 1 uu = 0.01 m) and
+  seconds, so ported constants stay exact. `Units` (also stored in `MechanicsConfig::units`)
+  converts at the engine boundary: `meters` / `uu`, `meters_per_second`, `meters_per_second_sq`,
+  `pos_to_engine_yup` / `pos_from_engine_yup` (`+Y` up: `(x, z, y) * meters_per_uu`, Unity/Godot),
+  `pos_to_engine_zup` / `pos_from_engine_zup` (`+Z` up, Unreal), direction helpers and the
+  consistent quaternion conjugation for the +Y-up frame. Units are presentation-only — they never
+  change simulation results.
+* **Axes:** world +Z up; **+X forward, +Y toward the car's right-hand side** (RocketSim's frame:
+  positive steer / yaw turns toward +Y). Identity rotation = upright facing +X. Rest heights on
+  the built-in flat floor `z = 0`: grounded car origin at `z = 0`, resting ball centre at
+  `z = radius` (91.25).
+* **Timestep:** fixed `dt = 1 / tick_rate`, default 120 Hz (`cfg.tick_dt()`, `cfg.ticks(seconds)`).
 * **Step signatures:**
   `step_car(&mut CarState, &CarControls, &MechanicsConfig, dt)`,
+  `step_car_with(&mut CarState, &CarControls, &MechanicsConfig, &dyn CollisionWorld, dt)`,
   `step_ball(&mut BallState, &MechanicsConfig, dt)`,
+  `step_ball_with(&mut BallState, &MechanicsConfig, &dyn CollisionWorld, dt)`,
   `step_boost(&mut BoostState, bool /*requested*/, &BoostConfig, dt) -> bool`.
+  `Simulation::new(cfg, world)` bundles config + world + car + ball + arena and advances both
+  bodies via `step(&CarControls)` / `step_n(&controls, ticks)`.
 
 ## What is ported
 
@@ -76,9 +93,42 @@ recharge delay/rate (mutator, off by default), clamp to `BOOST_MAX`; thrust alon
   throttle **1600 uu/s²**, brake **3500 uu/s²** (coast 525 uu/s²);
 * `CAR_MAX_SPEED` 2300 cap, `CAR_MAX_ANG_SPEED` 5.5 rad/s, supersonic flag with maintain window.
 
-**Still placeholders / later tasks:** airborne path (gravity + boost thrust only — Task 3 adds jump,
-double jump, dodge, air control), `step_ball` (gravity + Euler — Task 4), flat-floor ground contact
-(no world colliders until Task 5's `CollisionWorld`).
+**Task 3 — jump, double jump, dodge (flip), aerial control** (see [`docs/CITATIONS.md`](docs/CITATIONS.md)):
+ground jump (`JUMP_IMMEDIATE_FORCE` + sustained `JUMP_ACCEL`, 0.62 pre-min scale, 0.2 s max hold,
+landing reset pad), double jump inside 1.25 s, dodge/flip with direction- and speed-scaled
+impulses, dodge torque (260 side / 224 forward rad/s² for 0.65 s), flip-cancel, post-flip pitch
+lock, flip vertical damping, air-control torques + damping, air throttle, air boost, gravity,
+orientation integration and end-of-tick `CAR_MAX_SPEED` / `CAR_MAX_ANG_SPEED` clamps.
+
+**Task 4 — ball physics + bounces** (`Sim/Ball/Ball.cpp`, `Sim/MutatorConfig/MutatorConfig.cpp`):
+soccar sphere **radius 91.25 uu**, gravity -650, Bullet linear damping `v *= (1 - 0.03)^dt`,
+bounce with restitution **0.6** and Coulomb friction **0.35** on the contact-point slip
+`v + w x (-r n)` with solid-sphere inertia (sliding turns into rolling, spin curves bounces),
+end-of-tick clamps `|vel| <= 6000 uu/s`, `|w| <= 6 rad/s`.
+
+**Task 5 — units, `CollisionWorld`, `Simulation` facade** (plumbing, no new RL constants):
+* `Units` — metres-per-uu scale (stock `0.01`), length/speed/acceleration conversions and
+  engine-frame helpers (+Y-up `(x, z, y)` with matching quaternion conjugation, +Z-up unchanged).
+* `CollisionWorld` trait — the only thing the core needs from a host engine:
+  `raycast(origin, dir, max_distance) -> Option<RayHit>` and
+  `sweep_sphere(from, to, radius) -> Option<SphereHit>`, all in core uu / +Z-up coordinates.
+  Built-ins: `FlatFloor` (infinite floor at `z = 0`, the default for `step_car` / `step_ball`) and
+  `PlaneWorld` (a floor plus any walls/ceilings — arena boxes, ramps via planes, tests).
+* Car ground contact: `step_car_with` probes the drivable surface under the car origin with a
+  downward ray (normal within 60° of +Z) and snaps to it, or goes airborne when there is nothing
+  below (driving off a ledge). Landings cast a downward ray from the previous position so fast
+  falls cannot tunnel.
+* Ball world contact: `step_ball_with` sweeps the sphere from its previous to its new position;
+  the first contact the sphere moves into resolves the bounce with the Task 4 restitution /
+  friction / spin math against the hit normal (walls, ceilings, floors). Resting contact keeps
+  tangential travel and pushes the ball back out.
+* `Simulation<W>` — owns config + world + car + ball + arena + tick counter and steps both bodies
+  at the fixed tick rate (`step`, `step_n`); works with any `W: CollisionWorld`, including a
+  host engine's own world type.
+
+**Still placeholders / later tasks:** the car lands as its origin (no 3D chassis/wheel box vs world
+contacts, so dodge bounce-outs off the floor remain unmodelled), auto-flip / auto-roll on partial
+wheel contact, sloped-surface alignment of the car, and car–ball impulses (Task 6 adapter work).
 
 ### Fidelity vs RocketSim (`tests/fixtures/task2_octane.csv`, Octane, 120 Hz, flat floor)
 
@@ -98,12 +148,12 @@ double jump, dodge, air control), `step_ball` (gravity + Euler — Task 4), flat
 
 | Scenario | Max position error | Max velocity error | Max orientation / ang-vel error |
 |---|---|---|---|
-| jump tap / hold / double jump | 3.9?4.5 uu | 5.5?6.8 uu/s | 1.0? / 0.05 rad/s |
-| forward dodge (to tick 48, before nose hits floor) | 1.5 uu | 5.5 uu/s | 0.5? / 0.05 rad/s |
-| backward dodge (to tick 80) | 1.7 uu | 5.5 uu/s | 0.5? / 0.05 rad/s |
-| side dodges +yaw / ?yaw (to tick 130, before landing) | 2.1 uu | 5.5 uu/s | 0.5? / 0.05 rad/s |
-| air pitch / yaw / roll (0.75 s) | 3.9 uu | 5.5 uu/s | 1.4? / 0.06 rad/s |
-| air throttle (0.75 s) | 4.0 uu | 5.8 uu/s | 1.0? / 0.05 rad/s |
+| jump tap / hold / double jump | 3.9-4.5 uu | 5.5-6.8 uu/s | 1.0 deg / 0.05 rad/s |
+| forward dodge (to tick 48, before nose hits floor) | 1.5 uu | 5.5 uu/s | 0.5 deg / 0.05 rad/s |
+| backward dodge (to tick 80) | 1.7 uu | 5.5 uu/s | 0.5 deg / 0.05 rad/s |
+| side dodges +yaw / -yaw (to tick 130, before landing) | 2.1 uu | 5.5 uu/s | 0.5 deg / 0.05 rad/s |
+| air pitch / yaw / roll (0.75 s) | 3.9 uu | 5.5 uu/s | 1.4 deg / 0.06 rad/s |
+| air throttle (0.75 s) | 4.0 uu | 5.8 uu/s | 1.0 deg / 0.05 rad/s |
 
 **Task 4 fidelity vs RocketSim** (`tests/fixtures/task4_ball.csv`, 7 scenarios; velocity/spin errors
 measured on all ticks except the single bounce ticks where Bullet's contact solver lags one tick):
@@ -111,11 +161,21 @@ measured on all ticks except the single bounce ticks where Bullet's contact solv
 | Scenario | Max position error | Max velocity error (non-bounce ticks) | Max spin error |
 |---|---|---|---|
 | drop from 1500 uu, repeated bounces (3.5 s) | 6.6 uu | 5.6 uu/s | 0.000 rad/s |
-| flat throw 1500 uu/s ? rolls (3 s) | 5.9 uu | 0.2 uu/s | 0.001 rad/s |
+| flat throw 1500 uu/s -> rolls (3 s) | 5.9 uu | 0.2 uu/s | 0.001 rad/s |
 | arc throw with spin-free bounce (3 s) | 7.9 uu | 10.2 uu/s | 0.000 rad/s |
 | topspin / backspin throws (3 s) | 5.0 uu | 0.2 uu/s | 0.003 rad/s |
 | side-spin drop (spin-curved bounce, 2.5 s) | 4.1 uu | 5.5 uu/s | 0.000 rad/s |
 | max speed 8000 uu/s + spin 20 rad/s (0.25 s) | 0.5 uu | 0.01 uu/s | 0.000 rad/s |
+
+**Task 5 — world & units tests** (`tests/world_reference.rs`, no new fixtures): `FlatFloor` and
+`PlaneWorld::floor(0)` give identical car/ball trajectories and raw query results (the RocketSim
+fixtures above still hold through the world layer); wall bounce (restitution 0.6 along the
+normal, friction-induced spin), ceiling bounce, raised-floor driving + jump/landing at `z = 50`,
+ball bouncing on a raised floor, and driving/throwing off a ledge through a custom host
+`CollisionWorld`; `Units` scale and frame round-trips plus quaternion consistency
+`S(q * v) == q' * S(v)`; `Simulation` facade (2 s boost reaches 2300 uu/s, raised-floor world)
+and config overrides (tick rate, gravity, zero thrust, boost button acting as throttle), and that
+changing `units` never changes simulation output.
 
 The fixtures were produced by running the real RocketSim (ZealanL/RocketSim **v2.2.1** + Bullet, via
 `rocketsim-rs`) on a generated flat-floor collision mesh (no Rocket League assets involved; the
@@ -137,6 +197,9 @@ cfg.handling.wheelbase = 170.0;        // lazier steering
 cfg.handling.throttle_accel = 800.0;   // slower acceleration
 cfg.handling.grip_rate = 12.0;         // looser rear end
 cfg.tick_rate = 60.0;                  // dt = 1/60
+cfg.ball.restitution = 0.8;            // bouncier ball
+cfg.air.jump_accel = 1000.0;           // floatier jumps
+cfg.units = rl_mechanics::Units::new(0.02); // 1 uu = 2 cm in the target engine (presentation only)
 ```
 
 ## Provenance & licence
@@ -152,8 +215,8 @@ cfg.tick_rate = 60.0;                  // dt = 1/60
 
 - [x] **Task 1** — workspace scaffold, state/config/consts, boost example, reference tests
 - [x] **Task 2** — car movement (throttle / steer / ground) + RocketSim reference fixture
-- [ ] **Task 3** — boost + jump / double-jump / dodge + aerial control
-- [ ] **Task 4** — ball physics + bounces
-- [ ] **Task 5** — unit-conversion layer + config + `CollisionWorld` trait
+- [x] **Task 3** — jump / double-jump / dodge + aerial control (+ RocketSim fixture)
+- [x] **Task 4** — ball physics + bounces (+ RocketSim fixture)
+- [x] **Task 5** — unit-conversion layer + `CollisionWorld` trait + `Simulation` facade (+ world/units tests)
 - [ ] **Task 6** — Skate 3 CE plugin adapter via C ABI (`docs/SKATE3_PLUGIN.md`)
 - [ ] **Task 7** — porting guide

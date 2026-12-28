@@ -10,9 +10,13 @@
 //! * Task 4: ball physics — gravity, Bullet-style linear damping, floor bounce with restitution
 //!   and friction/spin coupling, speed/angular-speed clamps (`Sim/Ball/Ball.cpp`,
 //!   `Sim/MutatorConfig/MutatorConfig.cpp`, `RLConst.h:29-47, 117`).
+//! * Task 5: ground probes, landings and ball bounces go through the host-provided
+//!   [`CollisionWorld`] (`step_car_with`, `step_ball_with`); `step_car` / `step_ball` keep the
+//!   infinite flat floor at `z = 0` as the default [`FlatFloor`] world.
 
 use glam::{Quat, Vec3};
 
+use crate::collision::{CollisionWorld, FlatFloor};
 use crate::config::{BoostConfig, MechanicsConfig};
 use crate::consts::*;
 use crate::state::{BallState, BoostState, CarControls, CarState};
@@ -73,7 +77,12 @@ fn flat_yaw(rot: Quat) -> f32 {
 /// * `Car.cpp:537-544` — otherwise `time_since_boosted += dt` and, if recharge is enabled and the
 ///   delay elapsed, add `recharge_per_second * dt`.
 /// * `Car.cpp:545` — clamp to `BOOST_MAX`.
-pub fn step_boost(boost: &mut BoostState, boost_requested: bool, cfg: &BoostConfig, dt: f32) -> bool {
+pub fn step_boost(
+    boost: &mut BoostState,
+    boost_requested: bool,
+    cfg: &BoostConfig,
+    dt: f32,
+) -> bool {
     let has_boost = boost.amount > 0.0; // Car.cpp:502
 
     if has_boost {
@@ -125,9 +134,25 @@ pub fn step_boost(boost: &mut BoostState, boost_requested: bool, cfg: &BoostConf
 ///   `CAR_MAX_SPEED` / `CAR_MAX_ANG_SPEED` (`Car.cpp:188-203`).
 /// * **Supersonic** flag with maintain window (`Car.cpp:156-175`) every tick.
 ///
-/// Ground contact is a flat floor at `z = 0`; engine-provided colliders (`CollisionWorld`) arrive
-/// in Task 5. Auto-flip / auto-roll on partial wheel contact are not modelled.
+/// Ground contact uses the host [`CollisionWorld`] (`step_car_with`; `step_car` uses the built-in
+/// [`FlatFloor`] at `z = 0`): a downward ray under the car origin probes the drivable surface
+/// (normal within 60° of +Z) and snaps the car to it, and a landing ray from the previous position
+/// catches falls. The car is landed at its origin (wheels/body box size is not part of the query),
+/// so body-box bounces off walls/floor and auto-flip / auto-roll on partial wheel contact are not
+/// modelled.
 pub fn step_car(car: &mut CarState, controls: &CarControls, cfg: &MechanicsConfig, dt: f32) {
+    step_car_with(car, controls, cfg, &FlatFloor, dt);
+}
+
+/// [`step_car`] against a host-provided [`CollisionWorld`] (wheels/landings use its raycasts
+/// instead of the built-in infinite floor at `z = 0`).
+pub fn step_car_with(
+    car: &mut CarState,
+    controls: &CarControls,
+    cfg: &MechanicsConfig,
+    world: &dyn CollisionWorld,
+    dt: f32,
+) {
     // `Car.cpp:374`: the boost button only counts as throttle while the tank still has boost at
     // the start of the tick (before `step_boost` drains it).
     let boost_engine = controls.boost && car.boost.amount > 0.0;
@@ -165,7 +190,7 @@ pub fn step_car(car: &mut CarState, controls: &CarControls, cfg: &MechanicsConfi
     }
 
     if car.is_on_ground {
-        ground_step(car, controls, cfg, boosting, boost_engine, dt);
+        ground_step(car, controls, cfg, boosting, boost_engine, world, dt);
         // On the ground the double jump / flip are re-armed every tick (`Car.cpp:689-695`).
         car.has_double_jumped = false;
         car.has_flipped = false;
@@ -173,7 +198,15 @@ pub fn step_car(car: &mut CarState, controls: &CarControls, cfg: &MechanicsConfi
         car.air_time_since_jump = 0.0;
         car.flip_time = 0.0;
     } else {
-        air_step(car, controls, cfg, boosting, jump_pressed && !jumped_from_ground, dt);
+        air_step(
+            car,
+            controls,
+            cfg,
+            boosting,
+            jump_pressed && !jumped_from_ground,
+            world,
+            dt,
+        );
     }
 
     car.last_jump_pressed = controls.jump;
@@ -187,6 +220,7 @@ fn ground_step(
     cfg: &MechanicsConfig,
     boosting: bool,
     boost_engine: bool,
+    world: &dyn CollisionWorld,
     dt: f32,
 ) {
     let h = &cfg.handling;
@@ -197,12 +231,20 @@ fn ground_step(
     let mut v_long = car.vel.dot(fwd);
 
     // Powerslide value ramps up while handbrake is held and decays otherwise (Car.cpp:361-367).
-    let hb_rate = if controls.handbrake { POWERSLIDE_RISE_RATE } else { -POWERSLIDE_FALL_RATE };
+    let hb_rate = if controls.handbrake {
+        POWERSLIDE_RISE_RATE
+    } else {
+        -POWERSLIDE_FALL_RATE
+    };
     car.handbrake_val = (car.handbrake_val + hb_rate * dt).clamp(0.0, 1.0);
 
     // Holding boost sets realThrottle = 1 (`Car.cpp:374-375`). This uses the boost *button*,
     // while the boost thrust below uses `is_boosting` (which outlasts the button by BOOST_MIN_TIME).
-    let real_throttle = if boost_engine { 1.0 } else { controls.throttle.clamp(-1.0, 1.0) };
+    let real_throttle = if boost_engine {
+        1.0
+    } else {
+        controls.throttle.clamp(-1.0, 1.0)
+    };
     let mut engine_throttle = real_throttle;
     let mut real_brake = 0.0f32;
 
@@ -218,7 +260,11 @@ fn ground_step(
         } else {
             // Coasting: 0.15 brake above the stopping speed, full brake below it (`Car.cpp:396-402`).
             engine_throttle = 0.0;
-            real_brake = if v_long.abs() < STOPPING_FORWARD_VEL { 1.0 } else { COASTING_BRAKE_FACTOR };
+            real_brake = if v_long.abs() < STOPPING_FORWARD_VEL {
+                1.0
+            } else {
+                COASTING_BRAKE_FACTOR
+            };
         }
     }
 
@@ -235,7 +281,8 @@ fn ground_step(
     // calibration constant fitted against the RocketSim fixture (see HandlingConfig docs).
     let gain = h.steer_gain_low_speed
         + (1.0 - h.steer_gain_low_speed) * (speed / h.steer_gain_full_speed).min(1.0);
-    let omega = (v_long * delta.tan() / h.wheelbase * gain).clamp(-CAR_MAX_ANG_SPEED, CAR_MAX_ANG_SPEED);
+    let omega =
+        (v_long * delta.tan() / h.wheelbase * gain).clamp(-CAR_MAX_ANG_SPEED, CAR_MAX_ANG_SPEED);
     yaw += omega * dt;
 
     // New body frame: the world velocity is re-projected, so turning at speed creates lateral slip.
@@ -256,12 +303,17 @@ fn ground_step(
         v_long += engine_throttle * h.throttle_accel * scale * dt;
     } else if real_brake > 0.0 {
         let dv = h.brake_accel * real_brake * dt;
-        v_long = if v_long.abs() <= dv { 0.0 } else { v_long - dv * sign(v_long) };
+        v_long = if v_long.abs() <= dv {
+            0.0
+        } else {
+            v_long - dv * sign(v_long)
+        };
     }
 
     // Turning scrub: a steered, gripping car loses forward speed (calibrated against the fixture).
     if controls.steer != 0.0 && v_long_before.abs() > 50.0 {
-        let scrub = h.turn_scrub * v_long_before.abs() * omega.abs() * dt * (1.0 - 0.5 * car.handbrake_val);
+        let scrub =
+            h.turn_scrub * v_long_before.abs() * omega.abs() * dt * (1.0 - 0.5 * car.handbrake_val);
         v_long = sign(v_long) * (v_long.abs() - scrub).max(0.0);
     }
 
@@ -279,15 +331,51 @@ fn ground_step(
     }
     car.vel = vel;
 
-    // On the flat floor the body stays upright; yaw about +Z is the whole orientation.
+    // On the ground the body stays upright; yaw about +Z is the whole orientation.
     car.rot = Quat::from_rotation_z(yaw);
     car.ang_vel = Vec3::new(0.0, 0.0, omega);
     car.pos += car.vel * dt;
+
+    // Wheel/ground probe through the host's colliders: snap to the surface below the car, or go
+    // airborne when there is nothing drivable underneath (drove off a ledge).
+    match ground_probe(car, world) {
+        Some((gap, normal)) => {
+            car.pos += normal * (-gap);
+            let vn = car.vel.dot(normal);
+            if vn < 0.0 {
+                car.vel -= normal * vn;
+            }
+        }
+        None => {
+            car.is_on_ground = false;
+        }
+    }
+}
+
+/// Downward ground probe under the car origin: returns `(gap, normal)` where `gap` is how far the
+/// surface is below the car's ground reference (0 = resting, negative = penetrating).
+fn ground_probe(car: &CarState, world: &dyn CollisionWorld) -> Option<(f32, Vec3)> {
+    const PROBE_UP: f32 = 2.0;
+    const SNAP_DOWN: f32 = 4.0;
+    let origin = car.pos + Vec3::Z * PROBE_UP;
+    let hit = world.raycast(origin, Vec3::NEG_Z, PROBE_UP + SNAP_DOWN)?;
+    if hit.normal.z < 0.5 {
+        return None; // too steep / a wall, not drivable ground
+    }
+    Some((hit.distance - PROBE_UP, hit.normal))
 }
 
 /// Airborne handling for one tick: jump force, double jump / dodge, dodge torque & air control,
 /// air forces, integration and clamps. Rocketsim references: `Car.cpp:573-797`, `:597-683`.
-fn air_step(car: &mut CarState, controls: &CarControls, cfg: &MechanicsConfig, boosting: bool, jump_pressed: bool, dt: f32) {
+fn air_step(
+    car: &mut CarState,
+    controls: &CarControls,
+    cfg: &MechanicsConfig,
+    boosting: bool,
+    jump_pressed: bool,
+    world: &dyn CollisionWorld,
+    dt: f32,
+) {
     let air = &cfg.air;
     let tick_scale = dt * 120.0; // `tickTimeScale = tickTime / (1/120.f)` (Car.cpp:686)
 
@@ -311,7 +399,8 @@ fn air_step(car: &mut CarState, controls: &CarControls, cfg: &MechanicsConfig, b
     let dir_roll_forward = -fwd0;
 
     if car.is_flipping {
-        car.is_flipping = car.has_flipped && car.flip_time < air.flip_torque_time; // Car.cpp:614-615
+        car.is_flipping = car.has_flipped && car.flip_time < air.flip_torque_time;
+        // Car.cpp:614-615
     }
 
     let mut do_air_control = false;
@@ -330,7 +419,8 @@ fn air_step(car: &mut CarState, controls: &CarControls, cfg: &MechanicsConfig, b
             // Dodge torque is applied in body space: Δω_local = relDodgeTorque * (FLIP_TORQUE_X, FLIP_TORQUE_Y, 0) * dt.
             // (RocketSim passes I_world * R * dodgeTorque into Bullet's applyTorque, which cancels the inverse
             // inertia, so the angular acceleration is independent of the inertia tensor — Car.cpp:627-630.)
-            let dodge_local = Vec3::new(rel2.x * air.flip_torque_x, rel2.y * air.flip_torque_y, 0.0);
+            let dodge_local =
+                Vec3::new(rel2.x * air.flip_torque_x, rel2.y * air.flip_torque_y, 0.0);
             omega += (car.rot * dodge_local) * dt;
         } else {
             do_air_control = true; // stalled flip: allow air control (`Car.cpp:633-636`)
@@ -343,7 +433,9 @@ fn air_step(car: &mut CarState, controls: &CarControls, cfg: &MechanicsConfig, b
         let mut pitch_torque_scale = 1.0;
         if car.is_flipping {
             pitch_torque_scale = 0.0; // `Car.cpp:648-649`
-        } else if car.has_flipped && car.flip_time < air.flip_torque_time + air.flip_pitchlock_extra_time {
+        } else if car.has_flipped
+            && car.flip_time < air.flip_torque_time + air.flip_pitchlock_extra_time
+        {
             pitch_torque_scale = 0.0; // pitch lock after a flip (`Car.cpp:650-654`)
         }
         let torque = if controls.pitch != 0.0 || controls.yaw != 0.0 || controls.roll != 0.0 {
@@ -356,16 +448,19 @@ fn air_step(car: &mut CarState, controls: &CarControls, cfg: &MechanicsConfig, b
         let damp_pitch = dir_pitch_right.dot(omega)
             * air.air_control_damping[0]
             * (1.0 - (controls.pitch * pitch_torque_scale).abs());
-        let damp_yaw = dir_yaw_up.dot(omega) * air.air_control_damping[1] * (1.0 - controls.yaw.abs());
+        let damp_yaw =
+            dir_yaw_up.dot(omega) * air.air_control_damping[1] * (1.0 - controls.yaw.abs());
         let damp_roll = dir_roll_forward.dot(omega) * air.air_control_damping[2];
-        let damping = dir_yaw_up * damp_yaw + dir_pitch_right * damp_pitch + dir_roll_forward * damp_roll;
+        let damping =
+            dir_yaw_up * damp_yaw + dir_pitch_right * damp_pitch + dir_roll_forward * damp_roll;
         // Same inertia-cancelled form as RocketSim: Δω_world = (torque - damping) * CAR_TORQUE_SCALE * dt.
         omega += (torque - damping) * (air.car_torque_scale * dt);
     }
 
     // ---------------- jump force (`Car.cpp:562-595`, airborne part) --------------------------------
     if car.is_jumping {
-        if car.jump_time < air.jump_min_time || (controls.jump && car.jump_time < air.jump_max_time) {
+        if car.jump_time < air.jump_min_time || (controls.jump && car.jump_time < air.jump_max_time)
+        {
             car.is_jumping = true;
         } else {
             car.is_jumping = false;
@@ -401,7 +496,8 @@ fn air_step(car: &mut CarState, controls: &CarControls, cfg: &MechanicsConfig, b
                 } else {
                     dodge_dir = dodge_dir.normalize_or_zero();
                 }
-                car.flip_rel_torque = Vec3::new(-dodge_dir.y / tick_scale, dodge_dir.x / tick_scale, 0.0);
+                car.flip_rel_torque =
+                    Vec3::new(-dodge_dir.y / tick_scale, dodge_dir.x / tick_scale, 0.0);
                 if dodge_dir.x.abs() < 0.1 {
                     dodge_dir.x = 0.0;
                 }
@@ -421,7 +517,8 @@ fn air_step(car: &mut CarState, controls: &CarControls, cfg: &MechanicsConfig, b
                         air.flip_forward_impulse_max_speed_scale
                     };
                     initial.x *= (max_x - 1.0) * forward_speed_ratio + 1.0;
-                    initial.y *= (air.flip_side_impulse_max_speed_scale - 1.0) * forward_speed_ratio + 1.0;
+                    initial.y *=
+                        (air.flip_side_impulse_max_speed_scale - 1.0) * forward_speed_ratio + 1.0;
                     if dodge_backwards {
                         initial.x *= air.flip_backward_impulse_scale_x;
                     }
@@ -442,7 +539,9 @@ fn air_step(car: &mut CarState, controls: &CarControls, cfg: &MechanicsConfig, b
     if car.is_flipping {
         car.flip_time += dt;
         if car.flip_time <= air.flip_torque_time {
-            if car.flip_time >= air.flip_z_damp_start && (car.vel.z < 0.0 || car.flip_time < air.flip_z_damp_end) {
+            if car.flip_time >= air.flip_z_damp_start
+                && (car.vel.z < 0.0 || car.flip_time < air.flip_z_damp_end)
+            {
                 car.vel.z *= (1.0 - air.flip_z_damp_120).powf(tick_scale);
             }
         }
@@ -453,7 +552,8 @@ fn air_step(car: &mut CarState, controls: &CarControls, cfg: &MechanicsConfig, b
     // ---------------- air forces: gravity, air throttle, boost thrust ------------------------------
     car.vel += cfg.gravity * dt;
     if controls.throttle != 0.0 {
-        car.vel += fwd0 * (controls.throttle.clamp(-1.0, 1.0) * air.throttle_air_accel * dt); // Car.cpp:679-681
+        car.vel += fwd0 * (controls.throttle.clamp(-1.0, 1.0) * air.throttle_air_accel * dt);
+        // Car.cpp:679-681
     }
     if boosting {
         car.vel += fwd0 * (cfg.boost.accel_air * dt); // Car.cpp:529-533, RLConst.h:60
@@ -474,16 +574,22 @@ fn air_step(car: &mut CarState, controls: &CarControls, cfg: &MechanicsConfig, b
     if sp > cfg.car_max_speed {
         car.vel *= cfg.car_max_speed / sp;
     }
+    let prev = car.pos;
     car.pos += car.vel * dt;
 
-    // Landing on the flat floor z = 0.
-    if car.pos.z <= 0.0 && car.vel.z <= 0.0 {
-        car.pos.z = 0.0;
-        if car.vel.z < 0.0 {
-            car.vel.z = 0.0;
+    // Landing: probe straight down from the previous position so fast falls cannot tunnel.
+    let drop = prev.z - car.pos.z;
+    if drop > 0.0 && car.vel.z < 0.0 {
+        if let Some(hit) = world.raycast(prev, Vec3::NEG_Z, drop + 1.0) {
+            if hit.normal.z >= 0.5 {
+                car.pos = hit.point;
+                if car.vel.z < 0.0 {
+                    car.vel.z = 0.0;
+                }
+                car.is_on_ground = true;
+                car.is_jumping = false;
+            }
         }
-        car.is_on_ground = true;
-        car.is_jumping = false;
     }
 }
 
@@ -493,7 +599,8 @@ fn air_step(car: &mut CarState, controls: &CarControls, cfg: &MechanicsConfig, b
 fn update_supersonic(car: &mut CarState, cfg: &MechanicsConfig, dt: f32) {
     let speed_sq = car.vel.length_squared();
     if car.is_supersonic && car.supersonic_time < SUPERSONIC_MAINTAIN_MAX_TIME {
-        car.is_supersonic = speed_sq >= SUPERSONIC_MAINTAIN_MIN_SPEED * SUPERSONIC_MAINTAIN_MIN_SPEED;
+        car.is_supersonic =
+            speed_sq >= SUPERSONIC_MAINTAIN_MIN_SPEED * SUPERSONIC_MAINTAIN_MIN_SPEED;
     } else {
         car.is_supersonic = speed_sq >= cfg.supersonic_start_speed * cfg.supersonic_start_speed;
     }
@@ -511,7 +618,7 @@ fn update_supersonic(car: &mut CarState, cfg: &MechanicsConfig, dt: f32) {
 /// * gravity `(0, 0, GRAVITY_Z)` (`RLConst.h:12`);
 /// * linear damping `v *= (1 - ball.drag)^dt` — Bullet `btRigidBody::applyDamping` with
 ///   `m_linearDamping = ballDrag` (`Sim/Ball/Ball.cpp:96`, `RLConst.h:45`); no angular damping (`btRigidBody.h:150`);
-/// * floor (z = 0, normal +Z) contact for the sphere of radius `ball.radius` (`RLConst.h:117`):
+/// * floor contact for the sphere of radius `ball.radius` (`RLConst.h:117`):
 ///   restitution `BALL_RESTITUTION` 0.6 (`RLConst.h:47`, `Ball.cpp:98`) on the normal approach and
 ///   Coulomb friction `BALL_FRICTION` 0.35 (`RLConst.h:46`, `Ball.cpp:97`) on the contact-point
 ///   slip velocity `v + w × (-r n)`, with a solid-sphere inertia `I = 2/5 m r²` so friction both
@@ -522,8 +629,22 @@ fn update_supersonic(car: &mut CarState, cfg: &MechanicsConfig, dt: f32) {
 /// Bullet resolves contacts against triangle meshes through its sequential-impulse solver, which
 /// can delay a bounce by one tick at the contact margin; against the RocketSim fixture this model
 /// matches positions throughout and velocities on every tick except the single bounce tick.
-/// Car–ball and ball–wall collisions arrive with the `CollisionWorld` work (Task 5/6).
+///
+/// This flat-floor version is [`step_ball_with`] against [`FlatFloor`]; use `step_ball_with` with
+/// a host [`CollisionWorld`] for walls, ceilings and arena meshes. Ball-vs-car impulses are not
+/// part of the core yet (the adapter's job once both bodies share a world).
 pub fn step_ball(ball: &mut BallState, cfg: &MechanicsConfig, dt: f32) {
+    step_ball_with(ball, cfg, &FlatFloor, dt);
+}
+
+/// [`step_ball`] against a host-provided [`CollisionWorld`]: the sphere sweep finds the first
+/// contact the ball moves into and the bounce is resolved against that contact normal.
+pub fn step_ball_with(
+    ball: &mut BallState,
+    cfg: &MechanicsConfig,
+    world: &dyn CollisionWorld,
+    dt: f32,
+) {
     let b = &cfg.ball;
 
     // Gravity + Bullet linear damping.
@@ -531,24 +652,36 @@ pub fn step_ball(ball: &mut BallState, cfg: &MechanicsConfig, dt: f32) {
     ball.vel *= (1.0 - b.drag).powf(dt);
 
     // Integrate position.
+    let prev = ball.pos;
     ball.pos += ball.vel * dt;
 
-    // Floor contact (plane z = 0, normal +Z).
+    // Sphere sweep against the world: bounce on the first contact the ball moves into.
     let r = b.radius;
-    if ball.pos.z < r {
-        ball.pos.z = r;
-        let vn = ball.vel.z;
+    if let Some(hit) = world.sweep_sphere(prev, ball.pos, r) {
+        if hit.fraction > 0.0 {
+            // Flew into the surface during this tick: contact at the sweep hit point.
+            ball.pos = hit.center;
+        } else {
+            // Already in contact when the tick started (resting, rolling or sliding): keep the
+            // tangential travel and push the ball back out of the surface along the normal.
+            let penetration = r - (ball.pos - hit.point).dot(hit.normal);
+            if penetration > 0.0 {
+                ball.pos += hit.normal * penetration;
+            }
+        }
+        let n = hit.normal;
+        let vn = ball.vel.dot(n);
         if vn < 0.0 {
             let jn = -vn; // normal impulse per unit mass cancelling the approach
-            ball.vel.z = 0.0;
+            ball.vel += n * jn;
 
-            // Contact-point slip velocity: v_c = v + w × rel, rel = -r * n = (0, 0, -r).
-            let rel = Vec3::new(0.0, 0.0, -r);
+            // Contact-point slip velocity: v_c = v + w x rel, rel = -r * n.
+            let rel = -n * r;
             let v_c = ball.vel + ball.ang_vel.cross(rel);
-            let vt = Vec3::new(v_c.x, v_c.y, 0.0);
+            let vt = v_c - n * v_c.dot(n);
             let vt_len = vt.length();
             if vt_len > 1e-6 {
-                // Solid sphere: effective mass factor 1 + m r² / I = 1 + 5/2 = 3.5.
+                // Solid sphere: effective mass factor 1 + m r^2 / I = 1 + 5/2 = 3.5.
                 let jt = (vt_len / 3.5).min(b.friction * jn);
                 let j = -vt / vt_len * jt; // tangential impulse per unit mass
                 ball.vel += j;
@@ -557,7 +690,7 @@ pub fn step_ball(ball: &mut BallState, cfg: &MechanicsConfig, dt: f32) {
 
             // Restitution on the normal approach (resting contacts below the threshold do not bounce).
             if jn > b.restitution_min_speed {
-                ball.vel.z += b.restitution * jn;
+                ball.vel += n * (b.restitution * jn);
             }
         }
     }

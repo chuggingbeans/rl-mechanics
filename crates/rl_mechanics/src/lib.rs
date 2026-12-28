@@ -16,7 +16,7 @@
 //! | 2 | Car movement (throttle / steer / ground) + RocketSim reference fixture | done |
 //! | 3 | Jump / double-jump / dodge, aerial control | done |
 //! | 4 | Ball physics + bounces | done |
-//! | 5 | Unit-conversion layer, config knobs, `CollisionWorld` trait | pending |
+//! | 5 | Unit-conversion layer, `CollisionWorld` trait, `Simulation` facade | done |
 //! | 6 | Skate 3 CE plugin adapter via C ABI | pending |
 //! | 7 | Porting guide | pending |
 //!
@@ -35,12 +35,18 @@
 
 #![forbid(unsafe_code)]
 
+pub mod collision;
 pub mod config;
 pub mod consts;
 pub mod sim;
+pub mod simulation;
 pub mod state;
+pub mod units;
 
+pub use collision::{CollisionWorld, FlatFloor, Plane, PlaneWorld, RayHit, SphereHit};
 pub use config::{AirConfig, BallConfig, BoostConfig, HandlingConfig, MechanicsConfig};
-pub use sim::{curve, step_ball, step_boost, step_car};
+pub use sim::{curve, step_ball, step_ball_with, step_boost, step_car, step_car_with};
+pub use simulation::Simulation;
 pub use state::{ArenaState, BallState, BoostPad, BoostPadKind, BoostState, CarControls, CarState};
+pub use units::Units;
 
