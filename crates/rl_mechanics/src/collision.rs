@@ -1,7 +1,7 @@
 //! Collision abstraction (Task 5): the core never loads meshes; the host engine answers queries
-//! through [`CollisionWorld`]. The Skate 3 CE plugin implements it over the game's own sphere
-//! sweep, Unity/Unreal/Godot adapters over their physics scenes, and headless tests use the
-//! built-in [`FlatFloor`] / [`PlaneWorld`].
+//! through [`CollisionWorld`]. Engine adapters (for example the Skate 3 Community Edition plugin
+//! in its own repository, over the game's sphere sweep) implement it over their physics scenes,
+//! and headless tests use the built-in [`FlatFloor`] / [`PlaneWorld`].
 
 use glam::Vec3;
 

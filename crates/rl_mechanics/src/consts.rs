@@ -290,3 +290,49 @@ pub const BALL_FRICTION: f32 = 0.35;
 /// Ball vs world restitution ("bounce factor").
 /// Source: `RocketSim/src/RLConst.h:47` (`BALL_RESTITUTION = 0.6f`), set at `Ball.cpp:98`.
 pub const BALL_RESTITUTION: f32 = 0.6;
+
+// =====================================================================================================================
+// Task 6 — car hitboxes + car/ball contact material (RocketSim v2.2.1 `RLConst.h`, `Sim/Car/CarConfig/CarConfig.cpp`)
+// =====================================================================================================================
+
+/// Car body material friction against the world (`Car.cpp:234`).
+/// Source: `RocketSim/src/RLConst.h:31` (`CAR_COLLISION_FRICTION = 0.3f`).
+pub const CAR_COLLISION_FRICTION: f32 = 0.3;
+/// Car body restitution against the world (`Car.cpp:235`).
+/// Source: `RocketSim/src/RLConst.h:32` (`CAR_COLLISION_RESTITUTION = 0.1f`).
+pub const CAR_COLLISION_RESTITUTION: f32 = 0.1;
+/// Car-vs-ball contact friction (RocketSim overrides the combined friction in `Ball::_OnHit`).
+/// Source: `RocketSim/src/RLConst.h:34` (`CARBALL_COLLISION_FRICTION = 2.0f`), `Sim/Ball/Ball.cpp:244`.
+pub const CARBALL_COLLISION_FRICTION: f32 = 2.0;
+/// Car-vs-ball contact restitution (`Ball::_OnHit` override).
+/// Source: `RocketSim/src/RLConst.h:35` (`CARBALL_COLLISION_RESTITUTION = 0.0f`), `Sim/Ball/Ball.cpp:245`.
+pub const CARBALL_COLLISION_RESTITUTION: f32 = 0.0;
+/// Car-vs-world friction.
+/// Source: `RocketSim/src/RLConst.h:37` (`CARWORLD_COLLISION_FRICTION = 0.3f`).
+pub const CARWORLD_COLLISION_FRICTION: f32 = 0.3;
+/// Car-vs-world restitution.
+/// Source: `RocketSim/src/RLConst.h:38` (`CARWORLD_COLLISION_RESTITUTION = 0.3f`).
+pub const CARWORLD_COLLISION_RESTITUTION: f32 = 0.3;
+
+/// Vertical squash of the relative hit position when choosing the ball hit direction
+/// (`Ball::_OnHit`, `Ball.cpp:271-273`).
+/// Source: `RocketSim/src/RLConst.h:135` (`BALL_CAR_EXTRA_IMPULSE_Z_SCALE = 0.35f`).
+pub const BALL_CAR_EXTRA_IMPULSE_Z_SCALE: f32 = 0.35;
+/// How much the hit direction is pulled toward the car's forward axis.
+/// Source: `RocketSim/src/RLConst.h:137` (`BALL_CAR_EXTRA_IMPULSE_FORWARD_SCALE = 0.65f`), `Ball.cpp:276-277`.
+pub const BALL_CAR_EXTRA_IMPULSE_FORWARD_SCALE: f32 = 0.65;
+/// Relative speed cap for the extra hit impulse, uu/s.
+/// Source: `RocketSim/src/RLConst.h:138` (`BALL_CAR_EXTRA_IMPULSE_MAXDELTAVEL_UU = 4600.f`), `Ball.cpp:267`.
+pub const BALL_CAR_EXTRA_IMPULSE_MAXDELTAVEL_UU: f32 = 4600.0;
+/// Extra hit impulse factor curve vs relative speed (uu/s -> factor).
+/// Source: `RocketSim/src/RLConst.h:496-503` (`BALL_CAR_EXTRA_IMPULSE_FACTOR_CURVE`), sampled at `Ball.cpp:278`.
+pub const BALL_CAR_EXTRA_IMPULSE_FACTOR_CURVE: &[(f32, f32)] = &[
+    (0.0, 0.65),
+    (500.0, 0.65),
+    (2300.0, 0.55),
+    (4600.0, 0.30),
+];
+
+/// Bullet box-shape collision margin added to every car hitbox extent in RocketSim (`Car.cpp:210`
+/// `btBoxShape`). The real Rocket League hitbox is `HITBOX_SIZES - 2 * margin` per axis.
+pub const CAR_HITBOX_BULLET_MARGIN: f32 = 2.5;

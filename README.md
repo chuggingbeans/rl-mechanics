@@ -5,18 +5,19 @@ boost, jump / double-jump / dodge, aerial control and ball physics — so it can
 engine (Unity, Unreal, Godot, custom) as a gameplay layer. Pure Rust core, **no engine dependencies,
 no Rocket League assets, no RNG, deterministic fixed timestep**.
 
-> **Status: Task 5 of 7 done.** Workspace, state/config/constants, boost, **ground car movement**
-> (throttle / brake / coast / steering / handbrake), **jump / double jump / dodge / aerial control**,
-> **ball physics + bounces**, the **unit-conversion layer** (`Units`), a host-agnostic
-> **`CollisionWorld`** abstraction (ground probes, landings, sphere sweeps) and a **`Simulation`**
-> facade are in place. Physics is validated against RocketSim reference trajectories; the world /
-> units layer has its own tests. The Skate 3 CE plugin adapter (Task 6, see
-> [`docs/SKATE3_PLUGIN.md`](docs/SKATE3_PLUGIN.md)) comes next.
+> **Status: Task 6 of 7 done (framework side).** Workspace, state/config/constants, boost,
+> **ground car movement** (throttle / brake / coast / steering / handbrake), **jump / double jump /
+> dodge / aerial control**, **ball physics + bounces**, the **unit-conversion layer** (`Units`), a
+> host-agnostic **`CollisionWorld`** abstraction, a **`Simulation`** facade, and the real **car
+> hitboxes + car–ball contact** (Octane/Dominus boxes, RocketSim's extra hit impulse) are in place.
+> Physics is validated against RocketSim reference trajectories; the world / units / hitbox layers
+> have their own tests. Engine adapters live in their own repositories: the Skate 3 Community
+> Edition plugin is at <https://github.com/chuggingbeans/rl-mechanics-skate3>.
 
 ## Quick start
 
 ```bash
-cargo test -p rl_mechanics                      # 42 tests + 2 doctests: RocketSim fixtures, worlds, units, Simulation
+cargo test -p rl_mechanics                      # 49 tests + 2 doctests: RocketSim fixtures, hitboxes/car-ball, worlds, units, Simulation
 cargo run --example boost_2s -p rl_mechanics    # car holds boost on the ground for 2 s
 ```
 
@@ -37,21 +38,23 @@ crates/rl_mechanics/                 pure Rust core (only dependency: glam math)
   src/collision.rs                   CollisionWorld trait, RayHit, SphereHit, FlatFloor, Plane, PlaneWorld
   src/simulation.rs                  Simulation<W> facade (config + world + car + ball + arena, step / step_n)
   src/units.rs                       Units: metres-per-uu scale + +Y-up / +Z-up engine frame helpers
+  src/hitbox.rs                      CarHitbox (Octane/Dominus presets, OBB math) + collide_car_ball (RL hit impulse)
   examples/boost_2s.rs               example binary
   tests/boost_reference.rs           boost accounting / thrust / latch / recharge tests
   tests/car_ground_reference.rs      throttle, boost, coast, brake, reverse, steering, handbrake vs RocketSim
   tests/air_reference.rs             jump, double jump, forward/back/side dodges, pitch/yaw/roll, air throttle vs RocketSim
   tests/ball_reference.rs            drop bounces, roll-out, arcs, spin-curved bounces, speed/spin clamps vs RocketSim
   tests/world_reference.rs           FlatFloor/PlaneWorld, wall & ceiling bounces, raised floor, ledge, Units, Simulation
+  tests/hitbox_reference.rs          Octane/Dominus hitbox values, box contact geometry, car-ball impulse + curve
   tests/fixtures/task2_octane.csv    RocketSim v2.2.1 ground reference trajectories (Octane, flat floor, 120 Hz)
   tests/fixtures/task3_octane.csv    RocketSim v2.2.1 jump/dodge/aerial reference trajectories
   tests/fixtures/task4_ball.csv      RocketSim v2.2.1 ball reference trajectories
 docs/CITATIONS.md                    constant -> upstream file:line table (+ fitted constants)
-docs/SKATE3_PLUGIN.md                Skate 3 CE plugin adapter design (Task 6 target)
 ```
 
-Later tasks add `rl_mechanics_unity` / `_unreal` / `_godot` or `_skate3` as **separate adapter crates**;
-the core never knows about them.
+Engine adapters are **separate repositories/crates** that depend on this core; the core never knows
+about them. The Skate 3 Community Edition plugin lives at
+<https://github.com/chuggingbeans/rl-mechanics-skate3>.
 
 ## Conventions
 
@@ -126,9 +129,29 @@ end-of-tick clamps `|vel| <= 6000 uu/s`, `|w| <= 6 rad/s`.
   at the fixed tick rate (`step`, `step_n`); works with any `W: CollisionWorld`, including a
   host engine's own world type.
 
-**Still placeholders / later tasks:** the car lands as its origin (no 3D chassis/wheel box vs world
-contacts, so dodge bounce-outs off the floor remain unmodelled), auto-flip / auto-roll on partial
-wheel contact, sloped-surface alignment of the car, and car–ball impulses (Task 6 adapter work).
+**Task 6 — car hitboxes + car–ball contact** (`src/hitbox.rs`; RocketSim
+`Sim/Car/CarConfig/CarConfig.cpp:20-50`, `Sim/Ball/Ball.cpp:237-291`, `RLConst.h:28-35, 135-139,
+496-503`):
+* `CarHitbox::OCTANE` / `CarHitbox::DOMINUS` — the real Rocket League hitboxes in uu: **Octane**
+  118.007 × 84.1994 × 36.1591, centre **13.8757** forward and **20.755** up, wheels 12.5 / 15.0;
+  **Dominus** 127.927 × 83.2799 × 31.3, centre **9.0** forward and **15.75** up, wheels 12.0 / 13.5
+  (RocketSim's `HITBOX_SIZES` include Bullet's 2.5 uu margin; the real box is that minus 2.5;
+  offsets match public RL hitbox data).
+* OBB helpers: `center`, `corners` (8 world-space corners), `signed_distance`, `closest_point`,
+  and `sphere_contact` returning the box→sphere normal, penetration depth and contact point
+  (handles outside and inside contact).
+* `collide_car_ball(car, ball, hitbox, cfg, tracker, tick)` — resolves a ball overlapping the
+  car box: pushes the ball out, applies the contact impulse with the real mass ratio
+  `m_car : m_ball = 180 : 30` and `CARBALL_COLLISION_RESTITUTION = 0.0`, then adds RocketSim's
+  **extra hit impulse** (`Ball::_OnHit`): relative speed capped at 4600 uu/s, hit direction
+  `normalize(rel_pos * (1, 1, 0.35))` pulled 65 % toward the car's forward axis, factor curve
+  `0.65` (0..500) → `0.55` (2300) → `0.30` (4600), at most once per two ticks, applied after the
+  contact impulse like RocketSim's velocity cache; ball speed clamped to 6000 uu/s.
+
+**Still placeholders / later tasks:** the car ground model lands the car origin (3D chassis/wheel
+box vs world contacts, e.g. hitbox corner sweeps against a host `CollisionWorld`, is left to the
+adapter), auto-flip / auto-roll on partial wheel contact, sloped-surface alignment of the car,
+car–car collisions, and ball spin/friction plus car rotation from car–ball hits.
 
 ### Fidelity vs RocketSim (`tests/fixtures/task2_octane.csv`, Octane, 120 Hz, flat floor)
 
@@ -177,6 +200,13 @@ ball bouncing on a raised floor, and driving/throwing off a ledge through a cust
 and config overrides (tick rate, gravity, zero thrust, boost button acting as throttle), and that
 changing `units` never changes simulation output.
 
+**Task 6 — hitbox & car–ball tests** (`tests/hitbox_reference.rs`): presets equal the published
+RL / RocketSim values (and RocketSim's values minus the 2.5 uu margin); box centre, 8 corners and
+rotated poses; signed distance / closest point; sphere contact normals, depth and point for roof,
+nose, side, edge, inside and tangent cases; car–ball velocity exchange from the 180:30 mass ratio
+plus the extra impulse (curve factor 0.622 at 1000 uu/s, 0.55 at 2300, 4600 cap), the two-tick
+cooldown, rotated-car hits, side hits, roof pop-ups, and no-op when the ball is out of reach.
+
 The fixtures were produced by running the real RocketSim (ZealanL/RocketSim **v2.2.1** + Bullet, via
 `rocketsim-rs`) on a generated flat-floor collision mesh (no Rocket League assets involved; the
 generator tool stays out of this repo).
@@ -218,5 +248,8 @@ cfg.units = rl_mechanics::Units::new(0.02); // 1 uu = 2 cm in the target engine 
 - [x] **Task 3** — jump / double-jump / dodge + aerial control (+ RocketSim fixture)
 - [x] **Task 4** — ball physics + bounces (+ RocketSim fixture)
 - [x] **Task 5** — unit-conversion layer + `CollisionWorld` trait + `Simulation` facade (+ world/units tests)
-- [ ] **Task 6** — Skate 3 CE plugin adapter via C ABI (`docs/SKATE3_PLUGIN.md`)
+- [x] **Task 6** — car hitboxes (Octane/Dominus) + car–ball contact with RocketSim's extra hit impulse (+ hitbox tests)
 - [ ] **Task 7** — porting guide
+
+The Skate 3 Community Edition plugin adapter (spawn car/ball, enter/exit, camera, HUD, world
+collision, pack build) lives in its own repository: <https://github.com/chuggingbeans/rl-mechanics-skate3>.

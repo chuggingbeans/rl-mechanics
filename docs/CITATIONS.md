@@ -175,13 +175,66 @@ ceiling bounce, raised floor drive + jump + landing, ball on a raised floor, led
 custom host `CollisionWorld`, `Units` conversions and rotation consistency, `Simulation` facade
 and config overrides.
 
+## Task 6 — car hitboxes and car–ball contact
+
+### Hitboxes (`CarHitbox` presets in `src/hitbox.rs`)
+
+| Car | Length (uu) | Width (uu) | Height (uu) | Forward offset | Elevation | Front / back wheel radius |
+|---|---|---|---|---|---|---|
+| Octane | `118.007` | `84.1994` | `36.1591` | `13.8757` | `20.755` | `12.5` / `15.0` |
+| Dominus | `127.927` | `83.2799` | `31.3` | `9.0` | `15.75` | `12.0` / `13.5` |
+
+* RocketSim source: `Sim/Car/CarConfig/CarConfig.cpp:21-22` (`HITBOX_SIZES` Octane `120.507 x
+  86.6994 x 38.6591`, Dominus `130.427 x 85.7799 x 33.8`), `:31-33` (`HITBOX_OFFSETS` Octane
+  `(13.8757, 0, 20.755)`, Dominus `(9, 0, 15.75)`), `:42-50` wheel radii. RocketSim constructs the
+  collision shape as `btBoxShape((config.hitboxSize * UU_TO_BT) / 2)` (`Car.cpp:210`); its sizes
+  include a 2.5 uu Bullet margin per axis (`CAR_HITBOX_BULLET_MARGIN`), so the real box is
+  RocketSim's size minus 2.5 (`118.007 x 84.1994 x 36.1591` etc.).
+* Public Rocket League hitbox tables agree: <https://rl.source.gs/hitboxes/> (Octane
+  `118.01 x 84.2 x 36.16`, forward `13.88`, above `20.75`; Dominus `127.93 x 83.28 x 31.3`,
+  forward `9`, above `15.75`), Liquipedia `List_of_car_stats`, RL.Fandom `Body_Type`
+  (`118.0074 x 84.19941 x 36.15907`, `127.9268 x 83.27995 x 31.3`).
+* The hitbox centre sits at `(forward_offset, 0, elevation)` in car-local space (+X forward, +Y
+  lateral, +Z up, origin at the ground contact). `corners` / `signed_distance` / `closest_point` /
+  `sphere_contact` are analytic queries on that box.
+
+### Car–ball contact constants (`src/consts.rs`)
+
+| Rust constant | Value | Upstream citation (`RocketSim/src/...`) |
+|---|---|---|
+| `CAR_MASS_BT` / `BALL_MASS_BT` | `180` / `30` | `RLConst.h:28` / `:29` (`CAR_MASS_BT / 6`) |
+| `CAR_COLLISION_FRICTION` / `CAR_COLLISION_RESTITUTION` | `0.3` / `0.1` | `RLConst.h:31-32`, `Car.cpp:234-235` |
+| `CARBALL_COLLISION_FRICTION` / `CARBALL_COLLISION_RESTITUTION` | `2.0` / `0.0` | `RLConst.h:34-35`, `Ball.cpp:244-245` |
+| `CARWORLD_COLLISION_FRICTION` / `CARWORLD_COLLISION_RESTITUTION` | `0.3` / `0.3` | `RLConst.h:37-38` |
+| `BALL_CAR_EXTRA_IMPULSE_Z_SCALE` | `0.35` | `RLConst.h:135`, `Ball.cpp:272-273` |
+| `BALL_CAR_EXTRA_IMPULSE_FORWARD_SCALE` | `0.65` | `RLConst.h:136`, `Ball.cpp:276-277` |
+| `BALL_CAR_EXTRA_IMPULSE_MAXDELTAVEL_UU` | `4600` | `RLConst.h:138`, `Ball.cpp:267` |
+| `BALL_CAR_EXTRA_IMPULSE_FACTOR_CURVE` | `(0,0.65) (500,0.65) (2300,0.55) (4600,0.30)` | `RLConst.h:496-503`, `Ball.cpp:278` |
+| `CAR_HITBOX_BULLET_MARGIN` | `2.5` | `CarConfig.cpp:20-22` vs real hitbox (Bullet box margin, `Car.cpp:210`) |
+
+### Task 6 logic
+
+| Rust (`src/hitbox.rs`) | Upstream | Mirrored |
+|---|---|---|
+| `CarHitbox::sphere_contact` | Bullet box-sphere contact (`btBoxShape`, `Car.cpp:210`) | analytic OBB vs sphere: outside contact normal/depth/point, inside contact through the nearest face |
+| `collide_car_ball` contact impulse | `Arena::_BtCallback_OnCarBallCollision` (`Sim/Arena/Arena.cpp:316-321`) → `Ball::_OnHit` (`Sim/Ball/Ball.cpp:237-250`) + Bullet solver | masses 180:30, restitution 0.0 (`CARBALL_COLLISION_RESTITUTION`), normal impulse on both bodies; ball pushed out of the box |
+| `collide_car_ball` extra hit impulse | `Ball::_OnHit` (`Ball.cpp:252-283`) + `Ball::_FinishPhysicsTick` cache (`Ball.cpp:252-291`), cooldown `tickCount > last + 1` | `relSpeed = min(|relVel|, 4600)`, `hitDir = normalize(relPos * (1, 1, 0.35))`, pulled 65 % toward the car's forward axis, `hitDir * relSpeed * curve(relSpeed)` added to the ball after the contact impulse, once per two ticks, speed clamped to 6000 |
+| `collide_car_ball` ball rotation | Bullet angular impulse from car–ball friction | **not modelled** (ball spin from the hit is unchanged) |
+| car rotation from ball hit | Bullet applies impulse at the contact point on the car box | **not modelled** (car linear velocity only) |
+
+`crates/rl_mechanics/tests/hitbox_reference.rs` covers the presets, OBB geometry, every contact
+case and the car–ball impulse + curve + cooldown. It is not yet compared against a RocketSim
+car–ball fixture (RocketSim's result also depends on Bullet's contact solver and the car's full
+rigid body).
+
 ## Explicit placeholders (not yet a RocketSim port)
 
 | Rust function | State | Planned task |
 |---|---|---|
-| `step_car` ground/floor contact | plane/ray probe at the car origin via `CollisionWorld` (floor, raised floors, ledges); no 3D chassis/wheel box vs world, no wheel suspension, no auto-flip/auto-roll, no slope alignment | Task 6 adapter / later |
+| `step_car` ground/floor contact | plane/ray probe at the car origin via `CollisionWorld` (floor, raised floors, ledges); no 3D chassis/wheel box vs world, no wheel suspension, no auto-flip/auto-roll, no slope alignment; adapters layer hitbox hull sweeps on top | adapters / later |
 | ball vs walls/ceilings/floors | sphere sweep against the `CollisionWorld` normal (floor by default, any plane/mesh the host returns) | done (Task 5) |
-| car-ball hits | not modelled yet (no ball-vs-car impulses; the adapter must resolve them once both bodies share a world) | Task 6 (Skate 3 plugin) |
+| car–ball hits | `collide_car_ball` — real hitbox, mass ratio, RL extra hit impulse, speed clamp; car spin/friction and car rotation from the hit not modelled | done (Task 6), refinements later |
+| car–car collisions | not modelled (only one car in the core) | later |
 
 ## Reference values (boost tests)
 

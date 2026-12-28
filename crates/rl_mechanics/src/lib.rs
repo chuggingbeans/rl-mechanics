@@ -1,7 +1,8 @@
 ﻿//! # rl_mechanics
 //!
 //! Engine-agnostic Rocket League mechanics core: car movement, boost accounting, jump /
-//! double-jump / dodge, aerial control, ball physics + bounces and boost pad data.
+//! double-jump / dodge, aerial control, ball physics + bounces, boost pad data, car hitboxes and
+//! car-ball contact (real Octane/Dominus boxes and RocketSim's extra hit impulse).
 //!
 //! * **Pure Rust**, only dependency is `glam` for math. No engine crates, no assets.
 //! * **Deterministic**: fixed timestep (120 Hz default), no RNG, no I/O.
@@ -17,8 +18,11 @@
 //! | 3 | Jump / double-jump / dodge, aerial control | done |
 //! | 4 | Ball physics + bounces | done |
 //! | 5 | Unit-conversion layer, `CollisionWorld` trait, `Simulation` facade | done |
-//! | 6 | Skate 3 CE plugin adapter via C ABI | pending |
+//! | 6 | Car hitboxes (Octane / Dominus) + car-ball contact | done |
 //! | 7 | Porting guide | pending |
+//!
+//! Engine adapters live in their own repositories and depend on this core; the Skate 3 Community
+//! Edition plugin is at <https://github.com/chuggingbeans/rl-mechanics-skate3>.
 //!
 //! ```no_run
 //! use rl_mechanics::{step_car, CarControls, CarState, MechanicsConfig};
@@ -38,6 +42,7 @@
 pub mod collision;
 pub mod config;
 pub mod consts;
+pub mod hitbox;
 pub mod sim;
 pub mod simulation;
 pub mod state;
@@ -45,6 +50,7 @@ pub mod units;
 
 pub use collision::{CollisionWorld, FlatFloor, Plane, PlaneWorld, RayHit, SphereHit};
 pub use config::{AirConfig, BallConfig, BoostConfig, HandlingConfig, MechanicsConfig};
+pub use hitbox::{collide_car_ball, BallHitResult, BallHitTracker, BoxContact, CarHitbox};
 pub use sim::{curve, step_ball, step_ball_with, step_boost, step_car, step_car_with};
 pub use simulation::Simulation;
 pub use state::{ArenaState, BallState, BoostPad, BoostPadKind, BoostState, CarControls, CarState};
